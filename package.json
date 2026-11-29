@@ -1,0 +1,28 @@
+{
+  "name": "autolisp-lint",
+  "version": "0.1.0",
+  "description": "Static analysis for AutoCAD AutoLISP source files",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "bin": { "autolisp-lint": "dist/cli.js" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.6"
+  },
+  "overrides": {
+    "vite": "^6.4.1"
+  }
+}

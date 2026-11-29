@@ -1,0 +1,10 @@
+(vl-load-com)
+
+(defun c:H2A (/ object)
+  (setvar "CMDECHO" 0)
+  (setvar "OSMODE" 0)
+  (setvar "ATTREQ" 0)
+  (setvar "ORTHOMODE" 0)
+  (setq object (vla-get-ActiveDocument (vlax-get-acad-object)))
+  (princ (itoa (vla-get-ObjectID object)))
+  (command "-LAYER" "_Make" "Hatches" ""))
