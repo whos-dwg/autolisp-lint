@@ -36,6 +36,7 @@ export function ruleSeverity(id: RuleId, options: LintOptions): Severity | undef
 }
 
 export const checks = [
-  checkSyntax, checkHallucination, checkSysvars, checkActiveX,
-  checkScope, checkLocale, checkRecovery, checkSecurity,
+  checkSyntax, checkHallucination, checkSysvars,
+  checkScope, checkLocale, checkRecovery, (context: Parameters<typeof checkActiveX>[0]) =>
+    checkSecurity(context, checkActiveX(context)),
 ];

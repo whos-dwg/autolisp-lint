@@ -1,6 +1,6 @@
 import {
-  ancestors, bindings, contains, definitionsByOwner, form, functionDesignator, head,
-  literalList, literalName, string, symbol, unquote,
+  ancestors, assignments, bindings, callbackName, calls, contains, definitionsByOwner, form, functionDesignator, head,
+  literalList, literalName, localBinding, string, symbol, unquote,
 } from "../ast-utils.js";
 import type { Call, Definition } from "../ast-utils.js";
 import { NIL_PRODUCERS, NON_NIL_ARGUMENTS } from "../knowledge/builtins.js";
@@ -68,6 +68,20 @@ interface Value {
   pair?: readonly [Value, Value] | undefined;
   derivedFrom?: Value | undefined;
   identity?: Value | undefined;
+  length?: SelectionLength | undefined;
+  nonnegativeIndex?: boolean | undefined;
+  integerLiteral?: boolean | undefined;
+  temporaryPath?: boolean | undefined;
+}
+
+interface SelectionLength {
+  selection: Value;
+  revision: object | undefined;
+  offset: number;
+}
+
+interface SelectionBound extends SelectionLength {
+  minimum: 0 | 1;
 }
 
 const unknown: Value = {};
@@ -94,6 +108,12 @@ function joinAtDepth(left: Value, right: Value, depth: number): Value {
     derivedFrom: left.truth === false ? right.derivedFrom
       : right.truth === false || left.derivedFrom === right.derivedFrom ? left.derivedFrom : undefined,
     identity: leftIdentity === rightIdentity ? leftIdentity : undefined,
+    length: left.length === right.length ? left.length
+      : left.literal === 0 && right.length?.offset === 0 ? right.length
+      : right.literal === 0 && left.length?.offset === 0 ? left.length : undefined,
+    nonnegativeIndex: left.nonnegativeIndex && right.nonnegativeIndex,
+    integerLiteral: left.integerLiteral && right.integerLiteral,
+    temporaryPath: left.temporaryPath || right.temporaryPath,
     pair: left.pair && right.pair && depth < 64
       ? [joinAtDepth(left.pair[0], right.pair[0], depth + 1), joinAtDepth(left.pair[1], right.pair[1], depth + 1)]
       : left.pair ?? right.pair,
@@ -131,11 +151,18 @@ function* objectIds(value: Value): Generator<SymbolNode> {
 interface Environment {
   values: Map<string, Value>;
   checked: Set<string>;
+  bounds: Map<Value, SelectionBound>;
+  revisions: Map<Value, object>;
+  errorHandler?: Definition | undefined;
   terminated?: boolean;
 }
 
 function fork(env: Environment): Environment {
-  return { values: new Map(env.values), checked: new Set(env.checked) };
+  return {
+    values: new Map(env.values), checked: new Set(env.checked),
+    bounds: new Map(env.bounds), revisions: new Map(env.revisions),
+    errorHandler: env.errorHandler,
+  };
 }
 
 function merge(env: Environment, branches: readonly Environment[]): void {
@@ -150,6 +177,36 @@ function merge(env: Environment, branches: readonly Environment[]): void {
     name, branches.map(branch => branch.values.get(name) ?? unknown).reduce(join),
   ]));
   env.checked = new Set([...first.checked].filter(key => branches.every(branch => branch.checked.has(key))));
+  env.bounds = new Map([...first.bounds].filter(([index, bound]) =>
+    branches.every(branch => branch.bounds.get(index) === bound)));
+  env.errorHandler = branches.every(branch => branch.errorHandler === first.errorHandler) ? first.errorHandler : undefined;
+  for (const branch of branches) {
+    for (const [selection, revision] of branch.revisions) {
+      env.revisions.set(selection, branches.every(path => path.revisions.get(selection) === revision) ? revision : {});
+    }
+  }
+}
+
+function identity(value: Value): Value {
+  return value.identity ?? value;
+}
+
+function validLength(length: SelectionLength, env: Environment): boolean {
+  return env.revisions.get(length.selection) === length.revision;
+}
+
+function* testParts(test: Expression): Generator<Expression> {
+  const pending = [test];
+  for (let part = pending.pop(); part; part = pending.pop()) {
+    const conjunction = form(part, "and");
+    if (conjunction) pending.push(...conjunction.items.slice(1).reverse());
+    else yield part;
+  }
+}
+
+function stepOf(value: Expression, name: string, operation: string): boolean {
+  const step = form(value, operation);
+  return step?.items.length === 2 && symbol(step.items[1])?.name === name;
 }
 
 const accessors = /^c[ad]+r$/u;
@@ -213,20 +270,31 @@ class ActiveXFlow {
   private readonly safeIds = new Set<SymbolNode>();
   private readonly riskyIds = new Set<SymbolNode>();
   private readonly nilUses = new Map<SymbolNode, Set<string>>();
+  private readonly bodies = new Map<string, Definition[]>();
+  private readonly errorHandlers = new Map<ListNode, Definition>();
+  private readonly temporaryDeletes = new Set<SymbolNode>();
   private readonly stack = new Set<ListNode>();
+  private auditingHandler = false;
   private remainingCalls = 0;
   private depth = 0;
 
   constructor(private readonly context: RuleContext) {
     this.scopes = definitionsByOwner(context.calls);
     this.definitions = this.scopes.get(undefined) ?? new Map();
+    for (const { definition: def } of context.calls) {
+      if (!def) continue;
+      const definitions = this.bodies.get(def.name.name) ?? [];
+      definitions.push(def);
+      this.bodies.set(def.name.name, definitions);
+      if (def.name.name === "*error*") this.errorHandlers.set(def.node, def);
+    }
     const sources = context.calls.filter(call => call.name === "vla-get-objectid");
     this.origins = new Set(sources.map(call => call.callee));
     this.guardedIds = new Set(sources.filter(guardedObjectId).map(call => call.callee));
   }
 
-  check(): void {
-    const env: Environment = { values: new Map(), checked: new Set() };
+  check(): ReadonlySet<SymbolNode> {
+    const env: Environment = { values: new Map(), checked: new Set(), bounds: new Map(), revisions: new Map() };
     this.remainingCalls = this.context.calls.length;
     this.sequence(this.context.parsed.forms, env, false);
     // Also analyze uncalled entry points. Calls within the file supply more precise parameter values.
@@ -242,6 +310,7 @@ class ActiveXFlow {
     for (const [origin, uses] of this.nilUses) {
       this.context.report("AL302", origin.span, { name: origin.raw, use: [...uses].join(", ") });
     }
+    return this.temporaryDeletes;
   }
 
   private sequence(nodes: readonly Expression[], env: Environment, caught: boolean): Value {
@@ -258,18 +327,27 @@ class ActiveXFlow {
     args: readonly Value[], env: Environment, caught: boolean,
   ): Value {
     if (this.stack.has(node) || this.stack.size >= 20 || this.remainingCalls-- <= 0) {
-      for (const arg of args) for (const id of objectIds(arg)) this.riskyIds.add(id);
+      if (!this.auditingHandler) {
+        for (const arg of args) for (const id of objectIds(arg)) this.riskyIds.add(id);
+      }
       return unknown;
     }
     const inner = fork(env);
     inner.checked.clear();
     const bindings = new Set([...def.params, ...def.locals]);
-    [...def.params].forEach((name, index) => inner.values.set(name, args[index] ?? unknown));
+    [...def.params].forEach((name, index) => {
+      const value = args[index];
+      inner.values.set(name, value && value !== unknown ? value : {});
+    });
     // Track nil from API calls, while still knowing the truth value of uninitialized locals.
     for (const name of def.locals) inner.values.set(name, nil);
     this.stack.add(node);
     const value = this.sequence(node.items.slice(head(node) === "lambda" ? 2 : 3), inner, caught);
     this.stack.delete(node);
+    if ([...inner.revisions].some(([selection, revision]) => env.revisions.get(selection) !== revision)) {
+      env.checked.clear();
+    }
+    env.revisions = inner.revisions;
     if (inner.terminated && !caught) env.terminated = true;
     for (const [name, value] of inner.values) {
       if (!bindings.has(name) && value !== env.values.get(name)) {
@@ -280,8 +358,23 @@ class ActiveXFlow {
     return value;
   }
 
+  private auditErrorHandler(env: Environment): void {
+    const handler = env.errorHandler;
+    if (!this.context.options.security || this.auditingHandler || !handler
+      || ![...env.values.values()].some(value => value.temporaryPath)) return;
+    this.auditingHandler = true;
+    const budget = this.remainingCalls;
+    this.evaluateFunction(handler.node, handler, [], fork(env), false);
+    this.remainingCalls = budget;
+    this.auditingHandler = false;
+  }
+
   private literal(node: Expression | undefined, depth = 0): Value {
-    if (node?.kind === "string" || node?.kind === "number") return { truth: true, literal: node.value };
+    if (node?.kind === "string" || node?.kind === "number") return {
+      truth: true, literal: node.value,
+      nonnegativeIndex: node.kind === "number" && Number.isInteger(node.value) && node.value >= 0,
+      integerLiteral: node.kind === "number" && node.numberType === "int",
+    };
     if (node?.kind === "symbol") return node.name === "nil" ? nil : { truth: true, literal: "'" + node.name };
     if (node?.kind === "list" && depth < 256) {
       return node.items.reduceRight((rest, item) => cons(this.literal(item, depth + 1), rest),
@@ -293,7 +386,7 @@ class ActiveXFlow {
   private refine(test: Expression | undefined, env: Environment, positive: boolean): void {
     const variable = symbol(test);
     if (variable) {
-      const value = env.values.get(variable.name) ?? unknown;
+      const value = env.values.get(variable.name) ?? {};
       if (positive && value.nullable) {
         let checked: Value | undefined = value;
         while (checked?.nullable) {
@@ -308,6 +401,7 @@ class ActiveXFlow {
       }
       env.values.set(variable.name, {
         ...value, truth: positive, nullable: positive ? undefined : value.nullable, identity: value.identity ?? value,
+        temporaryPath: positive ? value.temporaryPath : undefined,
       });
       return;
     }
@@ -414,11 +508,108 @@ class ActiveXFlow {
     return values.length ? values.reduce(join) : nil;
   }
 
+  private *writes(
+    nodes: readonly Expression[], name: string, visited = new Set<ListNode>(), indirect = false,
+  ): Generator<{ step?: Expression }> {
+    for (const call of calls(nodes)) {
+      if (call.owner || localBinding(call, name)) continue;
+      const dynamicTarget = call.name === "set" ? symbol(unquote(call.args[0])) : undefined;
+      if (call.name === "eval" || (call.name === "set" && (!dynamicTarget || dynamicTarget.name === name))
+        || (["foreach", "vlax-for"].includes(call.name) && symbol(call.args[0])?.name === name)) yield {};
+      for (const [target, value] of assignments(call)) {
+        if (target.name !== name) continue;
+        const nested = [...ancestors(call)].some(parent =>
+          ["repeat", "while", "foreach", "vlax-for", "lambda"].includes(parent.name));
+        yield indirect || nested ? {} : { step: value };
+      }
+      for (const target of new Set([call.name, callbackName(call)])) {
+        if (!target) continue;
+        for (const def of this.bodies.get(target) ?? []) {
+          if (visited.has(def.node) || def.params.has(name) || def.locals.has(name)) continue;
+          visited.add(def.node);
+          yield* this.writes(def.node.items.slice(3), name, visited, true);
+        }
+      }
+    }
+  }
+
+  private repeatIndices(body: readonly Expression[], env: Environment): string[] {
+    return [...env.values].filter(([name, value]) => {
+      if (value.literal !== 0 || !value.nonnegativeIndex) return false;
+      const writes = [...this.writes(body, name)];
+      return !writes.length || (writes.length === 1 && writes[0]?.step && stepOf(writes[0].step, name, "1+"));
+    }).map(([name]) => name);
+  }
+
+  private whileBounds(
+    test: Expression | undefined, body: readonly Expression[], env: Environment,
+    revisionsBeforeTest: ReadonlyMap<Value, object>, caught: boolean,
+  ): void {
+    if (!test) return;
+    for (const part of testParts(test)) {
+      const comparison = form(part);
+      if (comparison?.items.length !== 3) continue;
+      const [, left, right] = comparison.items;
+      if (head(comparison) === "<") {
+        const index = symbol(left)?.name;
+        if (!index || [...this.writes([test], index)].length) continue;
+        const current = env.values.get(index);
+        if (!current?.nonnegativeIndex) continue;
+        const writes = [...this.writes(body, index)];
+        if (writes.some(write => !write.step || !stepOf(write.step, index, "1+"))) continue;
+        const selection = symbol(form(right, "sslength")?.items[1])?.name;
+        const count = symbol(right)?.name;
+        const boundName = selection ?? count;
+        if (!boundName || [...this.writes([test], boundName)].length) continue;
+        const length = selection
+          ? this.lengthOf(env.values.get(selection) ?? unknown, env, caught)
+          : env.values.get(boundName)?.length;
+        // A later conjunct can shrink the set after the comparison.
+        if (length && (!selection || revisionsBeforeTest.get(length.selection) === length.revision)) {
+          env.bounds.set(identity(current), { ...length, offset: length.offset - 1, minimum: 0 });
+        }
+      } else if (head(comparison) === ">" && right?.kind === "number" && right.value === 0) {
+        const index = symbol(left)?.name;
+        if (!index || [...this.writes([test], index)].length) continue;
+        const writes = [...this.writes(body, index)];
+        if (writes.length > 1 || writes.some(write => !write.step || !stepOf(write.step, index, "1-"))) continue;
+        const current = env.values.get(index);
+        if (current?.length) env.bounds.set(identity(current), { ...current.length, minimum: 1 });
+      } else if (head(comparison) === ">=" && right?.kind === "number" && right.value === 0) {
+        const decrement = form(left, "setq");
+        const index = symbol(decrement?.items[1])?.name;
+        const step = decrement?.items[2];
+        if (decrement?.items.length !== 3 || !index || !step || !stepOf(step, index, "1-")) continue;
+        const writes = [...this.writes([test], index)];
+        if (writes.length !== 1 || writes[0]?.step !== step) continue;
+        if ([...this.writes(body, index)].length) continue;
+        const current = env.values.get(index);
+        if (current?.length) env.bounds.set(identity(current), { ...current.length, minimum: 0 });
+      }
+    }
+  }
+
+  private lengthOf(selection: Value, env: Environment, caught: boolean): SelectionLength | undefined {
+    if (caught || selection === unknown || selection.truth === false) return undefined;
+    const source = identity(selection);
+    return { selection: source, revision: env.revisions.get(source), offset: 0 };
+  }
+
   private loop(name: string, args: readonly Expression[], env: Environment, caught: boolean): Value {
     const [test, ...body] = args;
+    const revisionsBeforeTest = new Map(env.revisions);
     const variable = name === "foreach" || name === "vlax-for" ? symbol(test) : undefined;
     const value = this.evaluate(variable ? body[0] : test, env, caught);
     const branch = fork(env);
+    const length = name === "repeat" ? value.length : undefined;
+    const indices = length ? this.repeatIndices(body, branch) : [];
+    const boundIteration = (path: Environment, revisions: ReadonlyMap<Value, object>) => {
+      if (name === "while") this.whileBounds(test, body, path, revisions, caught);
+      if (length) for (const index of indices) {
+        const current = path.values.get(index);
+        if (current) path.bounds.set(identity(current), { ...length, offset: length.offset - 1, minimum: 0 });
+      }
+    };
     if (variable) {
       if (value.truth === false) return nil;
       branch.values.set(variable.name, elements(value).reduce(join, unknown));
@@ -435,14 +626,19 @@ class ActiveXFlow {
       if (whenTrue?.kind === "number" && whenTrue.value === 0) this.refine(count?.items[1], branch, false);
     }
     const loopBody = variable ? body.slice(1) : body;
+    boundIteration(branch, revisionsBeforeTest);
     let result = this.sequence(loopBody, branch, caught);
     const paths = [env, branch];
     // A second pass checks uses of values saved by the previous iteration.
     if (!branch.terminated && (name === "while" || name === "repeat" && value.literal !== 1)) {
       const next = fork(branch);
+      // Previous-iteration comparisons do not constrain the next test.
+      next.bounds = new Map(env.bounds);
+      const revisionsBeforeNextTest = new Map(next.revisions);
       const condition = name === "while" ? this.evaluate(test, next, caught) : unknown;
       if (condition.truth !== false) {
         if (name === "while") this.refine(test, next, true);
+        boundIteration(next, revisionsBeforeNextTest);
         result = join(result, this.sequence(loopBody, next, caught));
         paths.push(next);
       }
@@ -481,7 +677,15 @@ class ActiveXFlow {
       return unknown;
     }
     switch (callee.name) {
-      case "defun": case "defun-q": case "lambda": case "function": return unknown;
+      case "defun": case "defun-q": {
+        const handler = this.errorHandlers.get(call);
+        if (handler && this.context.options.security) {
+          env.errorHandler = handler;
+          this.auditErrorHandler(env);
+        }
+        return unknown;
+      }
+      case "lambda": case "function": return unknown;
       case "exit": case "quit":
         env.terminated = true;
         return nil;
@@ -495,7 +699,8 @@ class ActiveXFlow {
         for (let index = 0; index < args.length; index += 2) {
           const target = symbol(args[index]);
           value = this.evaluate(args[index + 1], env, caught);
-          if (target) env.values.set(target.name, value);
+          if (target) env.values.set(target.name, value === unknown ? {} : value);
+          if (target && value.temporaryPath) this.auditErrorHandler(env);
           env.checked.clear();
         }
         return value;
@@ -530,8 +735,12 @@ class ActiveXFlow {
 
     const first = values[0] ?? unknown;
     const second = values[1] ?? unknown;
+    if (this.context.options.security) {
+      if (name === "vl-filename-mktemp") return { temporaryPath: true };
+      if (name === "vl-file-delete" && first.temporaryPath) this.temporaryDeletes.add(callee);
+    }
     if (name === "vla-get-objectid") {
-      this.origins.add(callee);
+      if (!this.auditingHandler) this.origins.add(callee);
       return { truth: true, ids: new Set([callee]) };
     }
     if (name === "list") return list(values);
@@ -568,7 +777,7 @@ class ActiveXFlow {
     const testsNil = comparisons.has(name) && args.some(arg => symbol(arg)?.name === "nil");
     const testsValue = testsNil || nilPredicates.has(name);
     for (const [index, value] of values.entries()) {
-      if (!testsValue) {
+      if (!testsValue && !this.auditingHandler) {
         const outcomes = index === nativeArgument ? this.safeIds : this.riskyIds;
         for (const id of objectIds(value)) {
           // A list that contains an ID does not itself satisfy a Long_PTR parameter.
@@ -576,7 +785,7 @@ class ActiveXFlow {
           else outcomes.add(id);
         }
       }
-      if (!caught && strictArgument(name, index)) {
+      if (!caught && !this.auditingHandler && strictArgument(name, index)) {
         for (const origin of value.nullable ?? []) {
           const uses = this.nilUses.get(origin) ?? new Set<string>();
           uses.add(callee.raw);
@@ -586,6 +795,32 @@ class ActiveXFlow {
     }
     if (["entdel", "entmod", "ssadd", "ssdel", "command", "command-s", "vl-cmdf"].includes(name)
       || /^vla-(?:delete|erase)/u.test(name)) env.checked.clear();
+    if (name === "ssadd") return values.length < 2 ? { truth: true } : second;
+    if (name === "ssdel" && second !== unknown) env.revisions.set(identity(second), {});
+    if (name === "sslength") return { truth: true, length: this.lengthOf(first, env, caught) };
+    if (name === "1+" || name === "1-") {
+      const step = name === "1+" ? 1 : -1;
+      const literal = typeof first.literal === "number" ? first.literal + step : undefined;
+      const result: Value = {
+        truth: true, literal,
+        length: first.length && { ...first.length, offset: first.length.offset + step },
+        nonnegativeIndex: first.nonnegativeIndex && (step === 1 || (literal !== undefined && literal >= 0)),
+        integerLiteral: first.integerLiteral,
+      };
+      const bound = env.bounds.get(identity(first));
+      if (step === -1 && bound?.minimum === 1) {
+        env.bounds.set(result, { ...bound, offset: bound.offset - 1, minimum: 0 });
+      }
+      return result;
+    }
+    // A successful length read also establishes the non-nil contract for an
+    // incoming parameter. Tracked nullable producers still require a guard.
+    if (name === "ssname" && first.truth !== false && !first.nullable) {
+      const bound = env.bounds.get(identity(second));
+      const needsReal = second.integerLiteral && typeof second.literal === "number" && second.literal > 32767;
+      if (!needsReal && bound && bound.offset < 0 && bound.selection === identity(first)
+        && validLength(bound, env)) return truth;
+    }
     return NIL_PRODUCERS.has(name) ? {
       nullable: new Set([callee]),
       derivedFrom: name === "entget" && !caught ? first : undefined,
@@ -593,6 +828,6 @@ class ActiveXFlow {
   }
 }
 
-export function checkActiveX(context: RuleContext): void {
-  new ActiveXFlow(context).check();
+export function checkActiveX(context: RuleContext): ReadonlySet<SymbolNode> {
+  return new ActiveXFlow(context).check();
 }

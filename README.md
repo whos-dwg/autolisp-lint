@@ -67,7 +67,13 @@ console.log(formatJson([result]));
 
 Diagnostics include the rule ID, severity, file, span, and suggestion. Lines and columns are one-based. Offsets are zero-based UTF-16 code units measured after removal of an initial BOM. Span ends are exclusive.
 
-AL201 suggests likely typos using a system variable name list. AL202 checks statically recognizable values against a typed subset. Command option and recovery rules use recognizable source patterns within the current file. The Golden Fixtures reproduce the specified scenarios in short examples.
+The lexer accepts leading-dot reals such as `.5`. Block comments start with `;|` and end at the first `|;`.
+
+- AL201 checks literal system variable names against a whitelist and suggests likely typos within a Levenshtein distance of two. AL202 checks statically recognizable values against a typed subset.
+- AL301 recognizes native `Long_PTR` consumers of ObjectID values. AL302 follows possibly nil results to consumers that require a value and recognizes bounded `ssname` traversal of the same selection set.
+- AL401 recognizes file-level state initialized at load time and dynamic bindings established by every known same-file caller of a helper.
+- AL501 checks command keywords at recognized prompts and skips operands such as layer, block, and file names.
+- AL702 remains an opt-in audit. Deletions with a target traceable to `vl-filename-mktemp` include a temporary-file cleanup note.
 
 AL202 uses the Phase 1 AutoLISP contract for CETRANSPARENCY and expects a string. Autodesk lists String in the AutoCAD LT 2016 reference and Integer in the AutoCAD 2026 Core reference. [AutoCAD LT 2016](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD-LT/files/GUID-058580C9-43DE-4770-93C4-3DE1AB2F5287.htm), [AutoCAD 2026 Core](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-058580C9-43DE-4770-93C4-3DE1AB2F5287.htm).
 

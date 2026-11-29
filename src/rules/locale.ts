@@ -1,7 +1,7 @@
-import { string, unquote } from "../ast-utils.js";
+import { appliedCall, string, unquote } from "../ast-utils.js";
 import { phrase } from "../i18n/index.js";
 import { COMMAND_CALLS } from "../knowledge/builtins.js";
-import { commandName, unlocalizedOptions } from "../knowledge/commands.js";
+import { unlocalizedOptions } from "../knowledge/commands.js";
 import type { StringNode } from "../types.js";
 import type { RuleContext } from "./context.js";
 
@@ -11,7 +11,8 @@ const otherCancel = /取消|中断|中斷|ユーザ.{0,4}キャンセル|キャ�
 
 export function checkLocale({ calls, lang, report }: RuleContext): void {
   const handlers = new Map<number, { english?: StringNode; localized: boolean }>();
-  for (const call of calls) {
+  for (const original of calls) {
+    const call = appliedCall(original) ?? original;
     if (COMMAND_CALLS.has(call.name)) {
       const command = string(call.args[0]);
       if (!command?.value) continue;
@@ -21,7 +22,7 @@ export function checkLocale({ calls, lang, report }: RuleContext): void {
           expected: '"_.' + command.value.replace(/^[_.]+/u, "") + '"',
         });
       }
-      for (const option of unlocalizedOptions(commandName(command.value), call.args.slice(1))) {
+      for (const option of unlocalizedOptions(command.value, call.args.slice(1))) {
         report("AL501", option.span, {
           kind: phrase(lang, "option"), name: option.raw, expected: '"_' + option.value + '"',
         });

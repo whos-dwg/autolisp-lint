@@ -71,11 +71,50 @@ export interface Call {
 }
 
 export function caughtCall(call: Call): Call | undefined {
-  if (call.name !== "vl-catch-all-apply") return undefined;
+  return call.name === "vl-catch-all-apply" ? appliedCall(call) : undefined;
+}
+
+export function appliedCall(call: Call): Call | undefined {
+  if (call.name !== "apply" && call.name !== "vl-catch-all-apply") return undefined;
   const callee = symbol(functionDesignator(call.args[0]));
   const args = literalList(call.args[1]);
   if (!callee || !args) return undefined;
   return { ...call, callee, name: callee.name, args: [...args] };
+}
+
+const callbacks = new Set([
+  "apply", "vl-catch-all-apply", "mapcar", "vl-some", "vl-every",
+  "vl-remove-if", "vl-remove-if-not", "vl-sort", "vl-sort-i",
+]);
+
+export function callbackName(call: Call): string | undefined {
+  if (!callbacks.has(call.name)) return undefined;
+  const index = call.name === "vl-sort" || call.name === "vl-sort-i" ? 1 : 0;
+  return symbol(functionDesignator(call.args[index]))?.name;
+}
+
+export function* assignments(call: Call): Generator<readonly [SymbolNode, Expression]> {
+  if (call.name !== "setq") return;
+  for (let index = 0; index + 1 < call.args.length; index += 2) {
+    const target = symbol(call.args[index]);
+    const value = call.args[index + 1];
+    if (target && value) yield [target, value];
+  }
+}
+
+export function localBinding(call: Call, name: string): boolean {
+  for (const parent of ancestors(call)) {
+    if (parent.definition) {
+      return parent.definition.params.has(name) || parent.definition.locals.has(name);
+    }
+    if (parent.name === "foreach" && name === symbol(parent.args[0])?.name
+      && parent.args.slice(2).some(body => contains(body, call.node))) return true;
+    if (parent.name === "lambda") {
+      const local = bindings(parent.args[0]);
+      if (local.params.has(name) || local.locals.has(name)) return true;
+    }
+  }
+  return false;
 }
 
 export function definitionsByOwner(fileCalls: readonly Call[]): Map<ListNode | undefined, Map<string, Definition>> {

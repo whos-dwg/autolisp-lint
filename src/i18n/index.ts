@@ -21,7 +21,7 @@ const en: Record<RuleId, Entry> = {
   AL601: ["System variable recovery", "{issue}", "{fix}"],
   AL602: ["Missing Undo group", "{scope} changes the drawing without a matching Undo group.", "Wrap changes in StartUndoMark/EndUndoMark or _.UNDO _Begin/_End."],
   AL701: ["Windows-only ActiveX", "{name} is not supported for target {target}.", "Use an AutoLISP alternative supported by the target."],
-  AL702: ["High-risk OS or COM call", "{name} performs a high-risk OS or COM operation.", "Review the operation and restrict its inputs to the intended scope."],
+  AL702: ["High-risk OS or COM call", "{name} performs a high-risk OS or COM operation.{note}", "Review the operation and restrict its inputs to the intended scope."],
 };
 
 const zh: Record<RuleId, Entry> = {
@@ -43,7 +43,7 @@ const zh: Record<RuleId, Entry> = {
   AL601: ["系統變數還原", "{issue}", "{fix}"],
   AL602: ["缺少 Undo 群組", "{scope} 修改圖面，但缺少成對的 Undo 群組。", "使用 StartUndoMark/EndUndoMark 或 _.UNDO _Begin/_End 包住修改。"],
   AL701: ["僅 Windows 支援的 ActiveX", "目標平台 {target} 不支援 {name}。", "改用目標平台支援的 AutoLISP 寫法。"],
-  AL702: ["高風險 OS 或 COM 呼叫", "{name} 會執行高風險的 OS 或 COM 操作。", "檢查操作並將輸入限制在預期範圍。"],
+  AL702: ["高風險 OS 或 COM 呼叫", "{name} 會執行高風險的 OS 或 COM 操作。{note}", "檢查操作並將輸入限制在預期範圍。"],
 };
 
 const syntax: Record<SyntaxCode, readonly [string, string, string, string]> = {
@@ -63,6 +63,10 @@ const phrases = {
   defunQ: ["Use defun for command functions such as {name}.", "請用 defun 定義 {name} 等指令函式。"],
   command: ["Command", "指令"],
   option: ["Option", "選項"],
+  temporaryFileCleanup: [
+    "The target can come from vl-filename-mktemp, indicating cleanup of a temporary file created by this script.",
+    "刪除目標可追溯至 vl-filename-mktemp，屬於此程式自建暫存檔的清理。",
+  ],
   missingRestore: ["{scope} changes {name} without a local *error* handler that restores the saved value.", "{scope} 修改 {name}，但缺少會還原原值的區域 *error* 處理常式。"],
   constantRestore: ["{scope} restores {name} with a hardcoded value.", "{scope} 使用寫死的常數還原 {name}。"],
   dynamicSysvar: ["a system variable with a dynamic name", "名稱由運算式決定的系統變數"],
