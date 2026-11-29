@@ -19,8 +19,9 @@ describe("ActiveX, scope, locale, and recovery", () => {
 
   test("AL302 catches direct consumers and adjacent unguarded uses", () => {
     const source = [
-      "(car (entsel))", "(cadr (nentsel))", "(sslength (ssget))", "(assoc 8 (entget ename))",
-      "(vla-get-Color (vlax-ename->vla-object ename))",
+      "(vlax-ename->vla-object (car (entsel)))", "(trans (cadr (nentsel)) 0 1)", "(sslength (ssget))",
+      "(strcase (cdr (assoc 8 (entget ename))))",
+      "(vla-get-Color (vlax-ename->vla-object (car (entsel))))",
       "(progn (setq s (ssget)) (if unrelated (sslength s)))",
       "(setq s (ssget) n (sslength s))",
       "(or (setq s (ssget)) (sslength s))",
@@ -31,6 +32,8 @@ describe("ActiveX, scope, locale, and recovery", () => {
   test("AL302 accepts explicit truth checks and standalone calls", () => {
     expect(findings("AL302", [
       "(entsel)", "(if (ssget) (princ))", "(if (setq p (entsel)) (car p))",
+      "(car (entsel))", "(cadr (nentsel))", "(assoc 8 (entget ename))",
+      "(vla-get-Color (vlax-ename->vla-object ename))",
       "(progn (setq s (ssget)) (if (not (null s)) (sslength s)))",
       "(progn (setq s (ssget)) (and s (sslength s)))",
       "(progn (setq s (ssget)) (cond ((null s) nil) (t (sslength s))))",

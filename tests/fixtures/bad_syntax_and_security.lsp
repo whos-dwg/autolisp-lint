@@ -1,4 +1,4 @@
 (startapp "example.exe")
-(car (entsel))
+(sslength (ssget))
 (setq scale .5)
 (princ "Unclosed string

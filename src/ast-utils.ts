@@ -25,6 +25,16 @@ export function literalName(node: Expression | undefined): string | undefined {
   return string(node)?.value ?? symbol(unquote(node))?.raw;
 }
 
+export function functionDesignator(node: Expression | undefined): Expression | undefined {
+  return unquote(node) ?? form(node, "function")?.items[1];
+}
+
+export function literalList(node: Expression | undefined): readonly Expression[] | undefined {
+  const quoted = unquote(node);
+  if (symbol(quoted ?? node)?.name === "nil") return [];
+  return form(node, "list")?.items.slice(1) ?? form(quoted)?.items;
+}
+
 export interface Definition {
   node: ListNode;
   name: SymbolNode;
@@ -58,6 +68,25 @@ export interface Call {
   parent?: Call;
   definition?: Definition;
   owner?: Definition;
+}
+
+export function caughtCall(call: Call): Call | undefined {
+  if (call.name !== "vl-catch-all-apply") return undefined;
+  const callee = symbol(functionDesignator(call.args[0]));
+  const args = literalList(call.args[1]);
+  if (!callee || !args) return undefined;
+  return { ...call, callee, name: callee.name, args: [...args] };
+}
+
+export function definitionsByOwner(fileCalls: readonly Call[]): Map<ListNode | undefined, Map<string, Definition>> {
+  const scopes = new Map<ListNode | undefined, Map<string, Definition>>();
+  for (const { definition: def, owner } of fileCalls) {
+    if (!def) continue;
+    const scope = scopes.get(owner?.node) ?? new Map<string, Definition>();
+    scope.set(def.name.name, def);
+    scopes.set(owner?.node, scope);
+  }
+  return scopes;
 }
 
 interface Pending {

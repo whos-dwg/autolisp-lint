@@ -72,7 +72,21 @@ export const HALLUCINATIONS = new Map<string, string | undefined>([
 ]);
 
 export const COMMAND_CALLS = new Set(["command", "command-s", "vl-cmdf"]);
-export const NIL_PRODUCERS = new Set(["ssget", "entsel", "nentsel", "entget", "vlax-ename->vla-object"]);
+export const NIL_PRODUCERS = new Set([
+  "ssget", "ssname", "entsel", "nentsel", "nentselp", "entget", "entlast", "entnext", "handent",
+  "tblsearch", "tblobjname",
+  "vlax-curve-getclosestpointto", "vlax-curve-getclosestpointtoprojection",
+  "vlax-curve-getpointatdist", "vlax-curve-getpointatparam", "vlax-curve-getdistatpoint",
+  "vlax-curve-getparamatpoint", "vlax-curve-getparamatdist", "vlax-curve-getdistatparam",
+]);
+
+export const NON_NIL_ARGUMENTS = new Set([
+  "sslength", "ssname", "ssdel", "ssmemb", "entget", "entmod", "entdel", "entupd",
+  "vlax-ename->vla-object", "strcase", "strlen", "substr", "strcat", "vl-string-trim",
+  "wcmatch", "tblsearch", "tblobjname", "trans", "angle", "distance", "polar",
+  "+", "-", "*", "/", "1+", "1-", "abs", "logand", "logior", "min", "max", "rem",
+  "fix", "float", "itoa", "rtos", "<", ">", "<=", ">=",
+]);
 export const HIGH_RISK = new Set([
   "startapp", "vlax-create-object", "vlax-get-or-create-object",
   "vl-registry-write", "vl-registry-delete", "vl-file-delete",
