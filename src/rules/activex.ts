@@ -66,7 +66,11 @@ interface Value {
   nullable?: ReadonlySet<SymbolNode> | undefined;
   ids?: ReadonlySet<SymbolNode> | undefined;
   pair?: readonly [Value, Value] | undefined;
-  derivedFrom?: Value | undefined;
+  nonNilSources?: readonly Value[] | undefined;
+  entityData?: boolean | undefined;
+  dxf?: { data: Value; code: number; entry: boolean } | undefined;
+  curveEnd?: { curve: Value; revision: object | undefined } | undefined;
+  maybeError?: boolean | undefined;
   identity?: Value | undefined;
   length?: SelectionLength | undefined;
   nonnegativeIndex?: boolean | undefined;
@@ -105,8 +109,13 @@ function joinAtDepth(left: Value, right: Value, depth: number): Value {
     literal: left.literal === right.literal ? left.literal : undefined,
     nullable: union(left.nullable, right.nullable),
     ids: union(left.ids, right.ids),
-    derivedFrom: left.truth === false ? right.derivedFrom
-      : right.truth === false || left.derivedFrom === right.derivedFrom ? left.derivedFrom : undefined,
+    nonNilSources: left.truth === false ? right.nonNilSources
+      : right.truth === false || left.nonNilSources === right.nonNilSources ? left.nonNilSources : undefined,
+    entityData: left.truth === false ? right.entityData
+      : right.truth === false ? left.entityData : left.entityData && right.entityData,
+    dxf: left.dxf === right.dxf ? left.dxf : undefined,
+    curveEnd: left.curveEnd === right.curveEnd ? left.curveEnd : undefined,
+    maybeError: left.maybeError || right.maybeError,
     identity: leftIdentity === rightIdentity ? leftIdentity : undefined,
     length: left.length === right.length ? left.length
       : left.literal === 0 && right.length?.offset === 0 ? right.length
@@ -131,7 +140,10 @@ function list(items: readonly Value[]): Value {
 function access(value: Value, side: 0 | 1): Value {
   const selected = value.pair?.[side] ?? (value.truth === false ? nil : unknown);
   const result = value.nullable ? join(selected, { nullable: value.nullable }) : selected;
-  return { ...result, derivedFrom: value, identity: undefined };
+  return {
+    ...result, identity: undefined, nonNilSources: [value, ...result.nonNilSources ?? []],
+    dxf: side === 1 && value.dxf?.entry ? { ...value.dxf, entry: false } : result.dxf,
+  };
 }
 
 function elements(value: Value): Value[] {
@@ -153,14 +165,23 @@ interface Environment {
   checked: Set<string>;
   bounds: Map<Value, SelectionBound>;
   revisions: Map<Value, object>;
+  polylines: Set<Value>;
+  curveRevision?: object | undefined;
   errorHandler?: Definition | undefined;
   terminated?: boolean;
+}
+
+interface GuardPaths {
+  callee: SymbolNode;
+  truthy: readonly Environment[];
+  falsy: readonly Environment[];
 }
 
 function fork(env: Environment): Environment {
   return {
     values: new Map(env.values), checked: new Set(env.checked),
     bounds: new Map(env.bounds), revisions: new Map(env.revisions),
+    polylines: new Set(env.polylines), curveRevision: env.curveRevision,
     errorHandler: env.errorHandler,
   };
 }
@@ -179,6 +200,8 @@ function merge(env: Environment, branches: readonly Environment[]): void {
   env.checked = new Set([...first.checked].filter(key => branches.every(branch => branch.checked.has(key))));
   env.bounds = new Map([...first.bounds].filter(([index, bound]) =>
     branches.every(branch => branch.bounds.get(index) === bound)));
+  env.polylines = new Set([...first.polylines].filter(data => branches.every(branch => branch.polylines.has(data))));
+  env.curveRevision = branches.every(path => path.curveRevision === first.curveRevision) ? first.curveRevision : {};
   env.errorHandler = branches.every(branch => branch.errorHandler === first.errorHandler) ? first.errorHandler : undefined;
   for (const branch of branches) {
     for (const [selection, revision] of branch.revisions) {
@@ -189,6 +212,17 @@ function merge(env: Environment, branches: readonly Environment[]): void {
 
 function identity(value: Value): Value {
   return value.identity ?? value;
+}
+
+function newlyNonNil(env: Environment, paths: readonly Environment[]): Value[] {
+  return [...env.values].flatMap(([name, previous]) => previous.truth !== true && paths.every(path => {
+    const next = path.values.get(name);
+    return next?.truth === true && identity(next) === identity(previous);
+  }) ? [previous] : []);
+}
+
+function nonNil(value: Value): Value {
+  return { ...value, truth: true, nullable: undefined, identity: identity(value) };
 }
 
 function validLength(length: SelectionLength, env: Environment): boolean {
@@ -213,6 +247,7 @@ const accessors = /^c[ad]+r$/u;
 const repeatableReads = new Set(["entget", "assoc", "ssname", "tblsearch", "tblobjname"]);
 const nilPredicates = new Set(["not", "null", "listp", "numberp", "atom", "type", "boundp"]);
 const comparisons = new Set(["eq", "equal", "=", "/="]);
+const numericResults = new Set(["+", "-", "*", "/", "abs", "logand", "logior", "min", "max", "rem", "fix", "float"]);
 const invokedMethods = new Set(["vlax-invoke", "vlax-invoke-method"]);
 const nativeIdParameters = new Map([
   ["objectidtoobject", [2, 1]],
@@ -274,6 +309,8 @@ class ActiveXFlow {
   private readonly errorHandlers = new Map<ListNode, Definition>();
   private readonly temporaryDeletes = new Set<SymbolNode>();
   private readonly stack = new Set<ListNode>();
+  private readonly unbound = new Map<string, Value>();
+  private readonly guardPaths = new WeakMap<Value, GuardPaths>();
   private auditingHandler = false;
   private remainingCalls = 0;
   private depth = 0;
@@ -294,7 +331,9 @@ class ActiveXFlow {
   }
 
   check(): ReadonlySet<SymbolNode> {
-    const env: Environment = { values: new Map(), checked: new Set(), bounds: new Map(), revisions: new Map() };
+    const env: Environment = {
+      values: new Map(), checked: new Set(), bounds: new Map(), revisions: new Map(), polylines: new Set(),
+    };
     this.remainingCalls = this.context.calls.length;
     this.sequence(this.context.parsed.forms, env, false);
     // Also analyze uncalled entry points. Calls within the file supply more precise parameter values.
@@ -348,6 +387,7 @@ class ActiveXFlow {
       env.checked.clear();
     }
     env.revisions = inner.revisions;
+    env.curveRevision = inner.curveRevision;
     if (inner.terminated && !caught) env.terminated = true;
     for (const [name, value] of inner.values) {
       if (!bindings.has(name) && value !== env.values.get(name)) {
@@ -383,29 +423,46 @@ class ActiveXFlow {
     return nil;
   }
 
-  private refine(test: Expression | undefined, env: Environment, positive: boolean): void {
-    const variable = symbol(test);
-    if (variable) {
-      const value = env.values.get(variable.name) ?? {};
-      if (positive && value.nullable) {
-        let checked: Value | undefined = value;
-        while (checked?.nullable) {
-          const identity: Value = checked.identity ?? checked;
-          for (const [name, other] of env.values) {
-            if (other.nullable && (other.identity ?? other) === identity) {
-              env.values.set(name, { ...other, truth: true, nullable: undefined, identity });
-            }
-          }
-          checked = checked.derivedFrom;
-        }
-      }
-      env.values.set(variable.name, {
-        ...value, truth: positive, nullable: positive ? undefined : value.nullable, identity: value.identity ?? value,
-        temporaryPath: positive ? value.temporaryPath : undefined,
-      });
+  private variableValue(name: string, env: Environment): Value {
+    const bound = env.values.get(name) ?? this.unbound.get(name);
+    if (bound) return bound;
+    const value: Value = {};
+    this.unbound.set(name, value);
+    return value;
+  }
+
+  private requireNonNil(value: Value, env: Environment): void {
+    const pending = [value];
+    const required = new Set<Value>();
+    for (let next = pending.pop(); next; next = pending.pop()) {
+      if (required.has(next) || next.truth === false) continue;
+      required.add(next);
+      pending.push(...next.nonNilSources ?? []);
+    }
+    const identities = new Set([...required].map(identity));
+    for (const [name, other] of env.values) {
+      if (other.truth !== true && identities.has(identity(other))) env.values.set(name, nonNil(other));
+    }
+  }
+
+  private refine(test: Expression | undefined, env: Environment, positive: boolean, result?: Value): void {
+    const op = form(test);
+    const paths = result && this.guardPaths.get(result);
+    // Use the actual short-circuit paths when later operands may have changed earlier tests.
+    if (paths && paths.callee === op?.items[0]) {
+      merge(env, positive ? paths.truthy : paths.falsy);
       return;
     }
-    const op = form(test);
+    if (positive && result?.nonNilSources) this.requireNonNil(result, env);
+    const variable = symbol(test);
+    if (variable) {
+      if (variable.name === "t" || variable.name === "nil") return;
+      const value = this.variableValue(variable.name, env);
+      if (positive) this.requireNonNil(value, env);
+      env.values.set(variable.name, positive ? nonNil(value)
+        : { ...value, truth: false, identity: identity(value), temporaryPath: undefined });
+      return;
+    }
     const name = op && head(op);
     if (!op) return;
     const args = op.items.slice(1);
@@ -415,6 +472,15 @@ class ActiveXFlow {
       for (const part of args) this.refine(part, env, positive);
     } else if (name === "numberp" && positive) {
       this.refine(args[0], env, true);
+    } else if (name === "vl-catch-all-error-p" && !positive) {
+      const variable = symbol(args[0]);
+      const value = variable && env.values.get(variable.name);
+      if (!value?.maybeError) return;
+      for (const [name, other] of env.values) {
+        if (identity(other) === identity(value)) {
+          env.values.set(name, { ...other, identity: identity(other), maybeError: undefined });
+        }
+      }
     } else if (name === "member" && positive) {
       const items = form(unquote(args[1]))?.items;
       if (items?.length && items.every(item => item.kind === "string" || item.kind === "number")) {
@@ -427,12 +493,32 @@ class ActiveXFlow {
       } else if (args.length === 2 && positive !== (name === "/=")
         && args.some(arg => arg.kind === "string" || arg.kind === "number" || symbol(arg)?.name === "t")) {
         for (const part of args) this.refine(part, env, true);
+        const polyline = args.findIndex(arg => string(arg)?.value === "POLYLINE");
+        if (polyline >= 0) this.refinePolyline(args[1 - polyline], env);
       }
     } else if (positive) {
       const key = readKey(test);
       if (key) env.checked.add(key);
       if (name === "entget" || (name && accessors.test(name))) this.refine(args[0], env, true);
       if (name === "assoc") this.refine(args[1], env, true);
+    }
+  }
+
+  private refinePolyline(test: Expression | undefined, env: Environment): void {
+    const variable = symbol(test);
+    const field = variable && env.values.get(variable.name)?.dxf;
+    if (field?.code === 0 && !field.entry) {
+      env.polylines.add(identity(field.data));
+      return;
+    }
+    const accessor = form(test, "cdr");
+    const assoc = form(accessor?.items[1], "assoc");
+    const code = assoc?.items[1];
+    const record = symbol(assoc?.items[2]);
+    const data = record && env.values.get(record.name);
+    if (accessor?.items.length === 2 && assoc?.items.length === 3
+      && code?.kind === "number" && code.numberType === "int" && code.value === 0 && data?.entityData) {
+      env.polylines.add(identity(data));
     }
   }
 
@@ -446,8 +532,12 @@ class ActiveXFlow {
     for (const [positive, body] of [[true, yes], [false, no]] as const) {
       if (condition.truth === !positive) continue;
       const path = fork(env);
-      this.refine(test, path, positive);
-      const result = positive && !body.length ? condition : this.sequence(body, path, caught);
+      this.refine(test, path, positive, condition);
+      const sources = newlyNonNil(env, [path]);
+      let result = positive && !body.length ? nonNil(condition) : this.sequence(body, path, caught);
+      if (result.truth !== false && sources.length) {
+        result = { ...result, nonNilSources: [...result.nonNilSources ?? [], ...sources] };
+      }
       if (!path.terminated) results.push(result);
       outcomes.push(path);
     }
@@ -455,27 +545,40 @@ class ActiveXFlow {
     return results.length ? results.reduce(join) : nil;
   }
 
-  private shortCircuit(args: readonly Expression[], env: Environment, caught: boolean, and: boolean): Value {
-    const outcomes: Environment[] = [];
+  private shortCircuit(callee: SymbolNode, args: readonly Expression[], env: Environment, caught: boolean): Value {
+    const and = callee.name === "and";
+    const stops: Environment[] = [];
+    let fallthrough: Value["nullable"];
     let canContinue = true;
     const branch = fork(env);
     for (const arg of args) {
       const result = this.evaluate(arg, branch, caught);
+      if (branch.terminated) {
+        canContinue = false;
+        break;
+      }
       if (result.truth !== and) {
         const stop = fork(branch);
-        this.refine(arg, stop, !and);
-        outcomes.push(stop);
+        this.refine(arg, stop, !and, result);
+        stops.push(stop);
       }
       if (result.truth === !and) {
         canContinue = false;
         break;
       }
-      this.refine(arg, branch, and);
+      if (!and) fallthrough = union(fallthrough, result.nullable);
+      this.refine(arg, branch, and, result);
     }
-    const canStop = outcomes.length > 0;
-    if (canContinue) outcomes.push(branch);
-    merge(env, outcomes);
-    return canContinue && canStop ? unknown : canContinue === and ? truth : nil;
+    const continues = canContinue ? [branch] : [];
+    const truthy = and ? continues : stops;
+    const falsy = and ? stops : continues;
+    merge(env, [...stops, ...continues]);
+    const result: Value = {
+      truth: truthy.length ? falsy.length ? undefined : true : false,
+      nullable: !and && falsy.length ? fallthrough : undefined,
+    };
+    this.guardPaths.set(result, { callee, truthy, falsy });
+    return result;
   }
 
   private conditional(args: readonly Expression[], env: Environment, caught: boolean): Value {
@@ -483,25 +586,28 @@ class ActiveXFlow {
     const values: Value[] = [];
     const next = fork(env);
     let canContinue = true;
+    let fallthrough: Value["nullable"];
     for (const clause of args) {
       const [test, ...body] = form(clause)?.items ?? [];
       if (!test) continue;
       const condition = this.evaluate(test, next, caught);
       if (condition.truth !== false) {
         const branch = fork(next);
-        this.refine(test, branch, true);
-        const value = body.length ? this.sequence(body, branch, caught) : condition;
-        if (!branch.terminated) values.push(value);
+        this.refine(test, branch, true, condition);
+        const value = body.length ? this.sequence(body, branch, caught) : nonNil(condition);
+        if (!branch.terminated) values.push(value.truth === true || !fallthrough ? value
+          : { ...value, nullable: union(value.nullable, fallthrough) });
         outcomes.push(branch);
       }
       if (condition.truth === true) {
         canContinue = false;
         break;
       }
-      this.refine(test, next, false);
+      if (!body.length) fallthrough = union(fallthrough, condition.nullable);
+      this.refine(test, next, false, condition);
     }
     if (canContinue) {
-      values.push(nil);
+      values.push(fallthrough ? { ...nil, nullable: fallthrough } : nil);
       outcomes.push(next);
     }
     merge(env, outcomes);
@@ -615,7 +721,7 @@ class ActiveXFlow {
       branch.values.set(variable.name, elements(value).reduce(join, unknown));
     } else if (name === "while") {
       if (value.truth === false) return nil;
-      this.refine(test, branch, true);
+      this.refine(test, branch, true, value);
     } else {
       if (value.literal === 0) return nil;
       // In (repeat (if selection (sslength selection) 0) ...), an iteration implies selection exists.
@@ -637,7 +743,7 @@ class ActiveXFlow {
       const revisionsBeforeNextTest = new Map(next.revisions);
       const condition = name === "while" ? this.evaluate(test, next, caught) : unknown;
       if (condition.truth !== false) {
-        if (name === "while") this.refine(test, next, true);
+        if (name === "while") this.refine(test, next, true, condition);
         boundIteration(next, revisionsBeforeNextTest);
         result = join(result, this.sequence(loopBody, next, caught));
         paths.push(next);
@@ -662,7 +768,8 @@ class ActiveXFlow {
     if (variable) {
       if (variable.name === "nil") return nil;
       if (variable.name === "t") return truth;
-      return env.values.get(variable.name) ?? unknown;
+      if (variable.name === "pi" && !env.values.has("pi")) return truth;
+      return this.variableValue(variable.name, env);
     }
     const quoted = unquote(node);
     if (quoted || node.kind === "string" || node.kind === "number") return this.literal(quoted ?? node);
@@ -692,7 +799,7 @@ class ActiveXFlow {
       case "progn": return this.sequence(args, env, caught);
       case "if": return this.branch(args[0], args.slice(1, 2), args.slice(2, 3), env, caught);
       case "cond": return this.conditional(args, env, caught);
-      case "and": case "or": return this.shortCircuit(args, env, caught, callee.name === "and");
+      case "and": case "or": return this.shortCircuit(callee, args, env, caught);
       case "while": case "repeat": case "foreach": case "vlax-for": return this.loop(callee.name, args, env, caught);
       case "setq": {
         let value = nil;
@@ -713,8 +820,10 @@ class ActiveXFlow {
           const operands = literalList(args[1]);
           const evaluated = elements(this.evaluate(args[1], env, caught));
           const callCaught = caught || callee.name === "vl-catch-all-apply";
-          if (target) return this.apply(target, operands ?? [], evaluated, env, callCaught);
-          if (lambda) return this.evaluateFunction(lambda, bindings(lambda.items[1]), evaluated, env, callCaught);
+          const result = target ? this.apply(target, operands ?? [], evaluated, env, callCaught)
+            : lambda ? this.evaluateFunction(lambda, bindings(lambda.items[1]), evaluated, env, callCaught) : unknown;
+          return callee.name === "vl-catch-all-apply" && result.curveEnd
+            ? { ...result, identity: undefined, maybeError: true } : result;
         }
         break;
       }
@@ -722,15 +831,20 @@ class ActiveXFlow {
     const key = readKey(node);
     const values = args.map(arg => this.evaluate(arg, env, caught));
     const result = this.apply(callee, args, values, env, caught);
-    return key && env.checked.has(key) ? { ...result, nullable: undefined, truth: true } : result;
+    return key && env.checked.has(key) ? nonNil(result) : result;
+  }
+
+  private definitionOf(name: string): Definition | undefined {
+    let def = this.definitions.get(name);
+    for (const owner of this.stack) def = this.scopes.get(owner)?.get(name) ?? def;
+    return def;
   }
 
   private apply(
     callee: SymbolNode, args: readonly Expression[], values: readonly Value[], env: Environment, caught: boolean,
   ): Value {
     const name = callee.name;
-    let def = this.definitions.get(name);
-    for (const owner of this.stack) def = this.scopes.get(owner)?.get(name) ?? def;
+    const def = this.definitionOf(name);
     if (def) return this.evaluateFunction(def.node, def, values, env, caught);
 
     const first = values[0] ?? unknown;
@@ -767,9 +881,21 @@ class ActiveXFlow {
       const matches = elements(second).filter(pair => first.literal === undefined
         || pair.pair?.[0].literal === undefined || pair.pair[0].literal === first.literal);
       const selection = matches.length ? matches.reduce(join) : unknown;
-      return { ...selection, nullable: union(selection.nullable, second.nullable), derivedFrom: second };
+      const code = first.literal;
+      const dxf = second.entityData && first.integerLiteral && (code === 0 || code === 70)
+        ? { data: second, code, entry: true } : selection.dxf;
+      return {
+        ...selection, nullable: union(selection.nullable, second.nullable),
+        nonNilSources: [second, ...selection.nonNilSources ?? []], dxf,
+      };
     }
     if (name === "not" || name === "null") {
+      const paths = this.guardPaths.get(first);
+      if (paths && paths.callee === form(args[0])?.items[0]) {
+        const result: Value = { truth: first.truth === undefined ? undefined : !first.truth };
+        this.guardPaths.set(result, { callee, truthy: paths.falsy, falsy: paths.truthy });
+        return result;
+      }
       return first.truth === undefined ? unknown : first.truth ? nil : truth;
     }
 
@@ -785,7 +911,9 @@ class ActiveXFlow {
           else outcomes.add(id);
         }
       }
-      if (!caught && !this.auditingHandler && strictArgument(name, index)) {
+      const dxf = value.dxf;
+      const hasPolylineFlags = dxf?.code === 70 && !dxf.entry && env.polylines.has(identity(dxf.data));
+      if (!caught && !this.auditingHandler && strictArgument(name, index) && !hasPolylineFlags) {
         for (const origin of value.nullable ?? []) {
           const uses = this.nilUses.get(origin) ?? new Set<string>();
           uses.add(callee.raw);
@@ -795,6 +923,21 @@ class ActiveXFlow {
     }
     if (["entdel", "entmod", "ssadd", "ssdel", "command", "command-s", "vl-cmdf"].includes(name)
       || /^vla-(?:delete|erase)/u.test(name)) env.checked.clear();
+    if (["entdel", "entmod", "command", "command-s", "vl-cmdf"].includes(name)
+      || /^(?:vla-(?:put-|delete|erase|transformby|scaleentity|mirror|offset|reverse)|vlax-(?:put|invoke))/u.test(name)) {
+      env.curveRevision = {};
+    }
+    if (name === "tblsearch" && string(args[0])?.value.toLowerCase() === "layer" && !this.definitionOf("getvar")) {
+      const layer = form(args[1], "getvar");
+      if (layer?.items.length === 2 && string(layer.items[1])?.value.toLowerCase() === "clayer") return truth;
+    }
+    if (name === "vlax-curve-getendparam" && values.length === 1 && first !== unknown) {
+      return { curveEnd: { curve: identity(first), revision: env.curveRevision } };
+    }
+    if (name === "vlax-curve-getdistatparam" && values.length === 2
+      && second.curveEnd?.curve === identity(first) && second.curveEnd.revision === env.curveRevision
+      && second.truth !== false && !second.maybeError) return truth;
+    if (numericResults.has(name)) return truth;
     if (name === "ssadd") return values.length < 2 ? { truth: true } : second;
     if (name === "ssdel" && second !== unknown) env.revisions.set(identity(second), {});
     if (name === "sslength") return { truth: true, length: this.lengthOf(first, env, caught) };
@@ -823,7 +966,8 @@ class ActiveXFlow {
     }
     return NIL_PRODUCERS.has(name) ? {
       nullable: new Set([callee]),
-      derivedFrom: name === "entget" && !caught ? first : undefined,
+      entityData: name === "entget",
+      nonNilSources: name === "entget" && !caught ? [first] : undefined,
     } : unknown;
   }
 }

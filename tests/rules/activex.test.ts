@@ -190,5 +190,126 @@ describe("AL302 nullable inputs", () => {
         (sslength s))
     `)).toEqual([]);
   });
+
+  test.each(["(0.0)", '("")', "(pi)", "('(0))", "((fallback))"])(
+    "narrows a test-only COND result with fallback %s", fallback => {
+      expect(findings("AL302", `
+        (defun fallback () (* 2.0 pi))
+        (setq data (entget e) angle (cond ((cdr (assoc 41 data))) ${fallback}))
+        (- angle 1.0)
+      `)).toEqual([]);
+    },
+  );
+
+  test.each(["(nil)", "('())", "(t (cdr (assoc 42 data)))", ""])(
+    "propagates a possible nil from COND with fallback %s", fallback => {
+      expect(findings("AL302", `
+        (setq data (entget e))
+        (- (cond ((cdr (assoc 41 data))) ${fallback}) 1.0)
+      `)).toHaveLength(1);
+    },
+  );
+
+  test("tracks possible nil from OR through its last reachable operand", () => {
+    const source = "(setq data (entget e)) (strcase (or (cdr (assoc 41 data)) FALLBACK))";
+    // OR returns T or nil. Check nullability at a strict sink independently of its type.
+    for (const fallback of ["0.0", '""', "pi", "(+ 1 2)", "'(0)"]) {
+      expect(findings("AL302", source.replace("FALLBACK", fallback))).toEqual([]);
+    }
+    for (const fallback of ["nil", "'()", "(cdr (assoc 42 data))"]) {
+      expect(findings("AL302", source.replace("FALLBACK", fallback))).toHaveLength(1);
+    }
+    expect(findings("AL302", "(setq data (entget e)) (- (cdr (assoc 41 data)) 1.0)")).toHaveLength(1);
+  });
+
+  test.each(['(/= "INSERT" (cdr (assoc 0 owner)))', '(not (= (cdr (assoc 0 owner)) "INSERT"))', "(null owner)"])(
+    "narrows an IF source on COND fallthrough from %s", test => {
+      const source = `
+        (defun read-attribute (ent / data owner)
+          (setq data (entget ent)
+                owner (if (= "ATTRIB" (cdr (assoc 0 data))) (entget (cdr (assoc 330 data)))))
+          (cond (${test} nil)
+                (t (strcase (cdr (assoc 1 data))))))
+      `;
+      expect(findings("AL302", source)).toEqual([]);
+      expect(findings("AL302", source.replace(test, '(= "INSERT" (cdr (assoc 0 owner)))'))).toHaveLength(1);
+      expect(findings("AL302", source.replace("(entget (cdr (assoc 330 data)))))",
+        "(entget (cdr (assoc 330 data))) (entget other)))"))).toHaveLength(1);
+    },
+  );
+
+  test("uses a POLYLINE type tag only for DXF 70 in the same entity record", () => {
+    const source = `
+      (defun curve-info (ent / data kind flags)
+        (setq data (entget ent) kind (cdr (assoc 0 data)) flags (cdr (assoc 70 data)))
+        (if (or (member kind '("LINE" "LWPOLYLINE"))
+                (and (= kind "POLYLINE") (= 0 (logand flags 120))))
+          (strcase (cdr (assoc 8 data)))))
+    `;
+    expect(findings("AL302", source)).toEqual([]);
+    expect(findings("AL302", source.replace('(= kind "POLYLINE")', '(/= kind "POLYLINE")'))).toHaveLength(1);
+    expect(findings("AL302", source.replace("(assoc 70 data)", "(assoc 70 (entget other))"))).toHaveLength(1);
+    expect(findings("AL302", source.replace("(member kind '(\"LINE\" \"LWPOLYLINE\"))", "t"))).toHaveLength(1);
+    expect(findings("AL302", source.replace('(= kind "POLYLINE")', '(= (cdr (assoc 0 data)) "POLYLINE")')))
+      .toEqual([]);
+  });
+
+  test("keeps the type check bound to the value tested before a later AND operand", () => {
+    expect(findings("AL302", `
+      (setq kind (cdr (assoc 0 (entget e)))
+            other-data (entget other)
+            flags (cdr (assoc 70 other-data)))
+      (if (and (= kind "POLYLINE") (setq kind (cdr (assoc 0 other-data))))
+        (logand flags 120))
+    `)).toHaveLength(1);
+  });
+
+  test("matches curve length to the same curve's unchanged end parameter", () => {
+    expect(findings("AL302", "(- (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e)) 1.0)")).toEqual([]);
+    const source = `
+      (setq end (vlax-curve-getEndParam e) alias e)
+      (- (vlax-curve-getDistAtParam alias end) 1.0)
+    `;
+    expect(findings("AL302", source)).toEqual([]);
+    for (const broken of [
+      source.replace("alias end", "other end"),
+      source.replace("alias end", "alias (- end 1.0)"),
+      source.replace("(- (vlax", "(vla-put-Closed e :vlax-false) (- (vlax"),
+      source.replace("(- (vlax", "(setq alias other) (- (vlax"),
+    ]) expect(findings("AL302", broken)).toHaveLength(1);
+  });
+
+  test("follows a guarded catch-all endpoint and keeps nullable curve queries", () => {
+    const source = `
+      (defun curve-length (e / ep d)
+        (setq ep (vl-catch-all-apply 'vlax-curve-getEndParam (list e)))
+        (if (vl-catch-all-error-p ep) 0.0
+          (progn
+            (setq d (vl-catch-all-apply 'vlax-curve-getDistAtParam (list e ep)))
+            (if (vl-catch-all-error-p d) 0.0 d))))
+      (max 1.0 (curve-length curve))
+    `;
+    expect(findings("AL302", source)).toEqual([]);
+    expect(findings("AL302", source.replace("(list e ep)", "(list e (- ep 1.0))"))).toHaveLength(1);
+    expect(findings("AL302", source.replace("(vl-catch-all-error-p ep)", "(unrelated-test ep)"))).toHaveLength(1);
+    for (const query of ["getPointAtParam", "getClosestPointTo", "getPointAtDist", "getParamAtPoint"]) {
+      expect(findings("AL302", `
+        (setq pt (vl-catch-all-apply 'vlax-curve-${query} (list e x)))
+        (if (not (vl-catch-all-error-p pt)) (trans pt 0 1))
+      `)).toHaveLength(1);
+    }
+  });
+
+  test("recognizes only the current LAYER record as a guaranteed symbol-table lookup", () => {
+    const source = '(logand 4 (cdr (assoc 70 (tblsearch "lAyEr" (getvar "cLaYeR")))))';
+    expect(findings("AL302", source)).toEqual([]);
+    for (const broken of [
+      source.replace('(getvar "cLaYeR")', "layer"),
+      source.replace("cLaYeR", "CTAB"),
+      source.replace("lAyEr", "BLOCK"),
+      source.replace("lAyEr", "LTYPE"),
+      '(defun getvar (name) "UNKNOWN") ' + source,
+    ]) expect(findings("AL302", broken)).toHaveLength(1);
+  });
 });
 
