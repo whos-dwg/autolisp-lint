@@ -1,0 +1,6 @@
+interface:
+  display_name: "AutoLISP Lint"
+  short_description: "Write and verify AutoCAD AutoLISP scripts"
+  default_prompt: "Use $autolisp-lint to review my AutoLISP changes and verify them with a strict lint check."
+policy:
+  allow_implicit_invocation: true
