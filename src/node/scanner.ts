@@ -1,10 +1,13 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { lint } from "../engine.js";
+import { fixSource } from "../fix.js";
 import type { LintOptions, LintResult } from "../types.js";
 
 const sourceExtensions = new Set([".lsp", ".mnl"]);
 const skippedDirectories = new Set([".git", "node_modules"]);
+
+export type FixMode = "write" | "dry-run";
 
 function portable(path: string): string {
   return path.replace(/\\/gu, "/");
@@ -45,8 +48,8 @@ function isSource(path: string): boolean {
 }
 
 export async function scanPaths(
-  paths: readonly string[], cwd: string, options: LintOptions, ignoreDirectory = cwd,
-): Promise<LintResult[]> {
+  paths: readonly string[], cwd: string, options: LintOptions, ignoreDirectory = cwd, fixMode?: FixMode,
+): Promise<{ results: LintResult[]; changedFiles: number; appliedFixes: number }> {
   const ignore = ignoreMatcher(ignoreDirectory, options.ignorePatterns ?? []);
   const files = new Set<string>();
   const visited = new Set<string>();
@@ -70,9 +73,26 @@ export async function scanPaths(
     }
   }
   const results: LintResult[] = [];
+  let changedFiles = 0;
+  let appliedFixes = 0;
   for (const file of [...files].sort()) {
-    const source = await readFile(file, "utf8");
-    results.push(lint(source, options, portable(relative(cwd, file))));
+    const bytes = await readFile(file);
+    const source = bytes.toString("utf8");
+    const name = portable(relative(cwd, file));
+    if (!fixMode) {
+      results.push(lint(source, options, name));
+      continue;
+    }
+    const fixed = fixSource(source, options, name);
+    if (fixed.changed) {
+      if (!bytes.equals(Buffer.from(source, "utf8"))) {
+        throw new Error("Cannot safely fix a file that is not UTF-8: " + name);
+      }
+      if (fixMode === "write") await writeFile(file, fixed.output, "utf8");
+      changedFiles++;
+      appliedFixes += fixed.appliedFixes;
+    }
+    results.push(fixed.result);
   }
-  return results;
+  return { results, changedFiles, appliedFixes };
 }

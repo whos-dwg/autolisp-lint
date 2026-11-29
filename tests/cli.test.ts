@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,5 +121,82 @@ describe("CLI", () => {
     const sarif = JSON.parse(result.stdout) as { runs: { results: { ruleId: string }[] }[] };
     expect(sarif.runs[0]?.results.map(item => item.ruleId)).toEqual(expect.arrayContaining(["AL701", "AL702"]));
     expect(run(["check", "tests/fixtures/clean_modern.lsp", "--strict"], repo).code).toBe(0);
+  });
+
+  test("documents the fix flags in English and Traditional Chinese", () => {
+    for (const lang of ["en", "zh-TW"]) {
+      const help = run(["check", "--help", "--lang", lang]);
+      expect(help.code).toBe(0);
+      expect(help.stdout).toContain("--fix");
+      expect(help.stdout).toContain("--fix-dry-run");
+      expect(help.stdout).toContain("AL001");
+      expect(help.stdout).toContain("AL501");
+    }
+  });
+
+  test.each([
+    ["check", "nested", "--fix=foo"],
+    ["check", "nested", "--fix-dry-run="],
+    ["rules", "--fix"],
+    ["rules", "--fix-dry-run"],
+    ["check", "nested", "--fix", "--fix-dry-run"],
+  ])("rejects incompatible fix flags (%s %s %s %s)", (...args) => {
+    expect(run(args)).toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("--fix") });
+  });
+
+  test("previews fixes without touching disk and writes only changed files in write mode", () => {
+    const directory = join(project, "fix-input");
+    mkdirSync(directory);
+    const bomFile = join(directory, "bom.lsp");
+    const syntaxFile = join(directory, "syntax.lsp");
+    const cleanFile = join(directory, "clean.mnl");
+    cpSync(join(repo, "tests", "fixtures", "bad_chsc_bom.lsp"), bomFile);
+    writeFileSync(syntaxFile, "(list .5)\r\n");
+    writeFileSync(cleanFile, "(princ)\n");
+    const before = readFileSync(bomFile);
+    const cleanModified = statSync(cleanFile).mtimeMs;
+    expect([...before.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(run(["check", directory]).code).toBe(1);
+    const preview = run(["check", directory, "--fix-dry-run"]);
+    expect(preview).toMatchObject({ code: 0, stderr: "" });
+    expect(preview.stdout).toContain("沒有診斷。\n預計在 2 個檔案套用 2 項修正。");
+    expect(readFileSync(bomFile)).toEqual(before);
+    expect(readFileSync(syntaxFile, "utf8")).toBe("(list .5)\r\n");
+
+    const applied = run(["check", directory, "--fix", "--lang", "en"]);
+    expect(applied).toMatchObject({ code: 0, stderr: "" });
+    expect(applied.stdout).toContain("No diagnostics.\nApplied 2 fix(es) in 2 file(s).");
+    expect(readFileSync(bomFile)).toEqual(before.subarray(3));
+    expect(readFileSync(syntaxFile, "utf8")).toBe("(list 0.5)\r\n");
+    expect(statSync(cleanFile).mtimeMs).toBe(cleanModified);
+    expect(run(["check", directory, "--fix", "--lang", "en"]).stdout).toContain("Applied 0 fix(es) in 0 file(s).");
+  });
+
+  test("keeps structured reports valid and reports remaining diagnostics in both modes", () => {
+    const file = join(project, "fix-report.lsp");
+    writeFileSync(file, '(list .5)\n(tan 1)\n');
+    const args = ["check", file, "--strict", "--format"];
+    const json = run([...args, "json", "--fix-dry-run"]);
+    expect(json).toMatchObject({ code: 1, stderr: "" });
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      files: [{ file: "fix-report.lsp", diagnostics: [{ id: "AL101" }] }],
+      summary: { error: 0, warning: 1, info: 0 },
+    });
+    expect(readFileSync(file, "utf8")).toBe("(list .5)\n(tan 1)\n");
+    const sarif = run([...args, "sarif", "--fix"]);
+    expect(sarif).toMatchObject({ code: 1, stderr: "" });
+    const report = JSON.parse(sarif.stdout) as { runs: { results: { ruleId: string }[] }[] };
+    expect(report.runs[0]?.results.map(item => item.ruleId)).toEqual(["AL101"]);
+    expect(readFileSync(file, "utf8")).toBe("(list 0.5)\n(tan 1)\n");
+  });
+
+  test("rejects a rewrite that would lose original non-UTF-8 bytes", () => {
+    const file = join(project, "legacy.lsp");
+    const source = Buffer.concat([Buffer.from("(list .5) ; "), Buffer.from([0xff])]);
+    writeFileSync(file, source);
+    expect(run(["check", file, "--fix"])).toMatchObject({
+      code: 2, stderr: expect.stringContaining("UTF-8"),
+    });
+    expect(readFileSync(file)).toEqual(source);
   });
 });

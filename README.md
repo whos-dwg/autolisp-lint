@@ -25,6 +25,26 @@ Pass one or more paths to check. Directory input is scanned recursively for .lsp
 | 1 | Errors found, or warnings found with --strict. / 有錯誤，或啟用 --strict 時有警告。 |
 | 2 | Invalid arguments, configuration, or input path. / 參數、設定檔或輸入路徑有誤。 |
 
+## Safe auto-fix / 安全自動修正
+
+~~~sh
+node dist/cli.js check ./lsp --fix-dry-run
+node dist/cli.js check ./lsp --fix
+~~~
+
+`--fix-dry-run` previews the remaining diagnostics and shows the number of proposed fixes in text reports. `--fix` writes changed files as UTF-8. Both modes use the remaining diagnostics to determine the exit code and honor rule settings and inline ignores.
+
+`--fix-dry-run` 預覽修正後的診斷，並在文字報表列出預計修正的項數。`--fix` 將有變更的檔案以 UTF-8 寫回。兩種模式都依修正後的診斷決定結束代碼，並遵守規則設定與行內忽略指令。
+
+| Rule | Safe changes / 安全修正範圍 |
+| --- | --- |
+| AL001 | Add the leading zero to real literals such as `-.5` → `-0.5`. / 實數小數點前補零。 |
+| AL002 | Strip the UTF-8 BOM. / 移除 UTF-8 BOM。 |
+| AL102 | Replace `(car (last expr))` with the original `(last expr)` when the wrapper contains no comments. / 外層呼叫沒有註解時，保留原樣的 `(last expr)`。 |
+| AL103 | Add one `(vl-load-com)` after the file header on supported targets. / 支援 ActiveX 的目標在檔頭後加入一次 `(vl-load-com)`。 |
+| AL202 | Quote integer literals for `CECOLOR` and `CETRANSPARENCY`. Unquote matching numeric literals for writable integer and real sysvars. / 為兩個指定系統變數的整數常值加上引號，或去除可寫入整數及實數系統變數的數字字串引號。 |
+| AL501 | Normalize the command prefix to `_.` and add `_` to recognized option literals. / 補齊指令及已辨識選項的跨語系前綴。 |
+
 ## Configuration / 設定
 
 The CLI looks for the nearest .autolisplintrc.json in the working directory and its parents. Use --config to select a file explicitly. CLI flags override settings, and --rule overrides severity by ID. Repeat --global and --ignore-pattern to replace the corresponding lists.
@@ -59,15 +79,16 @@ Inline directives accept rule IDs separated by commas or spaces. Omit IDs to app
 ## Library API / 程式介面
 
 ~~~js
-import { lint, formatJson } from "autolisp-lint";
+import { lint, fixSource, formatJson } from "autolisp-lint";
 
 const result = lint('(setvar "CECOLOR" 1)', { lang: "en" }, "example.lsp");
 console.log(formatJson([result]));
+const { output, appliedFixes } = fixSource('(setvar "CECOLOR" 1)');
 ~~~
 
 Diagnostics include the rule ID, severity, file, span, and suggestion. Lines and columns are one-based. Offsets are zero-based UTF-16 code units measured after removal of an initial BOM. Span ends are exclusive.
 
-The lexer accepts leading-dot reals such as `.5`. Block comments start with `;|` and end at the first `|;`.
+Block comments start with `;|` and end at the first `|;`.
 
 - AL201 checks literal system variable names against a whitelist and suggests likely typos within a Levenshtein distance of two. AL202 checks statically recognizable values against a typed subset.
 - AL301 recognizes native `Long_PTR` consumers of ObjectID values. AL302 follows possibly nil results to consumers that require a value and recognizes bounded `ssname` traversal of the same selection set.

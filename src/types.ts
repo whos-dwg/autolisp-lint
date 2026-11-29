@@ -102,6 +102,19 @@ export interface LintOptions {
   ignorePatterns?: readonly string[];
 }
 
+/** A replacement in the BOM-stripped source, with an exclusive end offset. */
+export interface TextEdit {
+  start: number;
+  end: number;
+  replacement: string;
+}
+
+export interface Fix {
+  edits: readonly TextEdit[];
+  stripBom?: boolean;
+  description?: string;
+}
+
 export interface Diagnostic {
   id: RuleId;
   severity: Severity;
@@ -109,10 +122,20 @@ export interface Diagnostic {
   span: SourceSpan;
   message: string;
   suggestion: string;
+  fix?: Fix;
 }
 
 export interface LintResult {
   file: string;
   source: string;
   diagnostics: Diagnostic[];
+}
+
+export interface FixResult {
+  file: string;
+  output: string;
+  changed: boolean;
+  appliedFixes: number;
+  appliedRules: RuleId[];
+  result: LintResult;
 }

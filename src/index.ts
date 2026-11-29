@@ -1,4 +1,5 @@
 export { lint, summarize } from "./engine.js";
+export { fixSource } from "./fix.js";
 export { lex } from "./lexer.js";
 export { parse } from "./parser.js";
 export { listRules } from "./rules/index.js";

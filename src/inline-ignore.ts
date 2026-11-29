@@ -9,6 +9,10 @@ interface Directive {
 
 const directivePattern = /^;+\s*autolisp-lint-(disable-next-line|disable-line|disable|enable)(?:\s+(.*))?$/u;
 
+export function inlineIgnoreCommand(comment: Comment): string | undefined {
+  return comment.kind === "line" ? directivePattern.exec(comment.text)?.[1] : undefined;
+}
+
 export function filterInlineIgnores(
   diagnostics: Diagnostic[], comments: readonly Comment[],
 ): Diagnostic[] {

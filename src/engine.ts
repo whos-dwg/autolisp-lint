@@ -10,11 +10,16 @@ import type { RuleContext } from "./rules/context.js";
 export function lint(source: string, options: LintOptions = {}, file = "<input>"): LintResult {
   const lexed = lex(source);
   const parsed = parse(lexed);
+  const syntaxErrors = [...lexed.errors, ...parsed.errors];
   const lang = options.lang ?? "en";
   const diagnostics: Diagnostic[] = [];
   const context: RuleContext = {
     lexed, parsed, lang, options, calls: [...calls(parsed.forms)],
-    report(id, span, values = {}) {
+    hasSyntaxError(span) {
+      return syntaxErrors.some(({ span: issue }) =>
+        issue.start.offset < span.end.offset && span.start.offset < issue.end.offset);
+    },
+    report(id, span, values = {}, fix) {
       const severity = ruleSeverity(id, options);
       if (!severity) return;
       const [, message, suggestion] = ruleText(lang, id);
@@ -22,6 +27,7 @@ export function lint(source: string, options: LintOptions = {}, file = "<input>"
         id, severity, span, file,
         message: interpolate(message, values),
         suggestion: interpolate(suggestion, values),
+        ...(fix ? { fix } : {}),
       });
     },
   };

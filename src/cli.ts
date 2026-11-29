@@ -5,6 +5,7 @@ import { formatJson, formatSarif, formatText, listRules, summarize } from "./ind
 import { phrase } from "./i18n/index.js";
 import { loadConfig, mergeConfig, parseConfig } from "./node/config.js";
 import { scanPaths } from "./node/scanner.js";
+import type { FixMode } from "./node/scanner.js";
 import type { Language, LintOptions } from "./types.js";
 
 type Format = "text" | "json" | "sarif";
@@ -12,6 +13,7 @@ type Command = "check" | "rules";
 
 interface Args {
   command?: Command;
+  fixMode?: FixMode;
   config?: string;
   color: boolean;
   format: Format;
@@ -32,6 +34,8 @@ const help: Record<Language, string> = {
     "  --target autocad|lt|mac|bricscad|zwcad",
     "  --security                         Enable OS and COM checks",
     "  --strict                           Treat warnings as failures",
+    "  --fix                              Apply safe fixes to files (check only)",
+    "  --fix-dry-run                      Preview safe fixes and report remaining diagnostics (check only)",
     "  --lang en|zh-TW                    Report language (default en)",
     "  --config <path>                    Use an explicit configuration file",
     "  --rule <ID=severity>               Override a rule (error, warning, info, off)",
@@ -40,6 +44,11 @@ const help: Record<Language, string> = {
     "  --no-color                         Disable ANSI colors",
     "  --help, -h                         Show usage",
     "  --version, -v                      Show the version",
+    "",
+    "Safe fixes",
+    "  AL001 leading-dot reals, AL002 UTF-8 BOM, AL102 (car (last ...)),",
+    "  AL103 missing vl-load-com, AL202 literal sysvar type mismatches,",
+    "  AL501 command prefixes and recognized option prefixes.",
   ].join("\n"),
   "zh-TW": [
     "用法",
@@ -51,6 +60,8 @@ const help: Record<Language, string> = {
     "  --target autocad|lt|mac|bricscad|zwcad",
     "  --security                         啟用 OS 與 COM 檢查",
     "  --strict                           若有警告即回傳失敗",
+    "  --fix                              將安全修正寫入檔案（僅 check）",
+    "  --fix-dry-run                      預覽安全修正並回報剩餘診斷（僅 check）",
     "  --lang en|zh-TW                    報表語言（預設 en）",
     "  --config <路徑>                    指定設定檔",
     "  --rule <ID=嚴重性>                 覆寫規則（error、warning、info、off）",
@@ -59,6 +70,11 @@ const help: Record<Language, string> = {
     "  --no-color                         停用 ANSI 色彩",
     "  --help, -h                         顯示用法",
     "  --version, -v                      顯示版本",
+    "",
+    "安全修正",
+    "  AL001 缺前導零的實數、AL002 UTF-8 BOM、AL102 (car (last ...))、",
+    "  AL103 缺少 vl-load-com、AL202 系統變數的常值型別不符、",
+    "  AL501 指令前綴和可辨識的選項前綴。",
   ].join("\n"),
 };
 
@@ -91,11 +107,19 @@ function parseArgs(tokens: readonly string[]): Args {
       return input;
     };
     if (inline !== undefined && ["--help", "-h", "--version", "-v", "--no-color",
-      "--no-security", "--no-strict"].includes(flag ?? "")) throw new Error(flag + " does not take a value");
+      "--no-security", "--no-strict", "--fix", "--fix-dry-run"].includes(flag ?? "")) {
+      throw new Error(flag + " does not take a value");
+    }
     switch (flag) {
       case "--help": case "-h": args.help = true; break;
       case "--version": case "-v": args.version = true; break;
       case "--no-color": args.color = false; break;
+      case "--fix": case "--fix-dry-run": {
+        const mode = flag === "--fix" ? "write" : "dry-run";
+        if (args.fixMode && args.fixMode !== mode) throw new Error("--fix and --fix-dry-run cannot be combined");
+        args.fixMode = mode;
+        break;
+      }
       case "--config": args.config = value(); break;
       case "--target": overrides.target = value(); break;
       case "--lang": overrides.lang = value(); break;
@@ -139,6 +163,7 @@ function parseArgs(tokens: readonly string[]): Args {
     }
   }
   args.options = parseConfig(overrides);
+  if (args.fixMode && args.command === "rules") throw new Error("--fix and --fix-dry-run require check");
   if (!args.help && !args.version) {
     if (!args.command) throw new Error("expected check or rules");
     if (args.command === "check" && !args.paths.length) throw new Error("check requires at least one path");
@@ -173,13 +198,20 @@ async function main(): Promise<number> {
       return 0;
     }
     const ignoreDirectory = args.options.ignorePatterns === undefined ? config.directory : cwd;
-    const results = await scanPaths(args.paths, cwd, options, ignoreDirectory);
+    const { results, changedFiles, appliedFixes } = await scanPaths(
+      args.paths, cwd, options, ignoreDirectory, args.fixMode,
+    );
     const output = args.format === "json" ? formatJson(results)
       : args.format === "sarif" ? formatSarif(results, lang)
         : formatText(results, {
           lang, color: args.color && Boolean(process.stdout.isTTY) && process.env.NO_COLOR === undefined,
         });
     process.stdout.write(output);
+    if (args.format === "text" && args.fixMode) {
+      process.stdout.write(phrase(lang, args.fixMode === "write" ? "fixApplied" : "fixDryRun", {
+        files: String(changedFiles), fixes: String(appliedFixes),
+      }) + "\n");
+    }
     const counts = summarize(results);
     return counts.error || (options.strict && counts.warning) ? 1 : 0;
   } catch (error) {

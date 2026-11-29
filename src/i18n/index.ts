@@ -76,6 +76,8 @@ const phrases = {
   info: ["info", "提示"],
   clean: ["No diagnostics.", "沒有診斷。"],
   summary: ["{error} error(s), {warning} warning(s), {info} info.", "{error} 個錯誤、{warning} 個警告、{info} 則提示。"],
+  fixApplied: ["Applied {fixes} fix(es) in {files} file(s).", "已在 {files} 個檔案套用 {fixes} 項修正。"],
+  fixDryRun: ["Would apply {fixes} fix(es) in {files} file(s).", "預計在 {files} 個檔案套用 {fixes} 項修正。"],
   int: ["an integer", "整數"],
   real: ["a real value", "實數"],
   string: ["a string", "字串"],

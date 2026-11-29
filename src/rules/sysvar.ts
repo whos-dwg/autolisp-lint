@@ -2,10 +2,29 @@ import { form, literalName, nearestName, symbol, unquote } from "../ast-utils.js
 import { phrase } from "../i18n/index.js";
 import { KNOWN_SYSVAR_NAMES, SYSVARS } from "../knowledge/sysvars.js";
 import type { SysvarType } from "../knowledge/sysvars.js";
-import type { Expression, ListNode } from "../types.js";
+import type { Expression, Fix, ListNode } from "../types.js";
 import type { RuleContext } from "./context.js";
 
 type ValueType = SysvarType | "other";
+
+const integer = /^[+-]?\d+$/u;
+const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu;
+
+function coerceLiteral(name: string, expected: SysvarType, value: Expression): Fix | undefined {
+  let replacement: string;
+  if ((name === "CECOLOR" || name === "CETRANSPARENCY")
+    && value.kind === "number" && value.numberType === "int") {
+    replacement = '"' + value.raw + '"';
+  } else if (value.kind === "string" && value.raw === '"' + value.value + '"'
+    && ((expected === "int" && integer.test(value.value))
+      || (expected === "real" && numeric.test(value.value)))
+    && Number.isFinite(Number(value.value))) {
+    const number = Number(value.value);
+    if (expected === "int" && (number < -2147483648 || number > 2147483647)) return undefined;
+    replacement = value.value.replace(/^([+-]?)\./u, (_, sign: string) => sign + "0.");
+  } else return undefined;
+  return { edits: [{ start: value.span.start.offset, end: value.span.end.offset, replacement }] };
+}
 
 function pointType(list: ListNode, quoted: boolean): ValueType | undefined {
   const items = quoted ? list.items : list.items.slice(1);
@@ -37,7 +56,7 @@ function valueType(node: Expression): ValueType | undefined {
   return name ? SYSVARS.get(name)?.type : undefined;
 }
 
-export function checkSysvars({ calls, lang, report }: RuleContext): void {
+export function checkSysvars({ calls, lang, report, hasSyntaxError }: RuleContext): void {
   const suggestions = new Map<string, string | undefined>();
   for (const call of calls) {
     if (call.name !== "getvar" && call.name !== "setvar") continue;
@@ -55,9 +74,11 @@ export function checkSysvars({ calls, lang, report }: RuleContext): void {
     const value = call.args[1];
     const actual = value && valueType(value);
     if (actual && actual !== sysvar.type && !(sysvar.type === "real" && actual === "int")) {
+      const fix = !sysvar.readOnly && argument.kind === "string" && call.args.length === 2
+        && !hasSyntaxError(call.node.span) ? coerceLiteral(name, sysvar.type, value) : undefined;
       report("AL202", value.span, {
         name, expected: phrase(lang, sysvar.type), actual: phrase(lang, actual),
-      });
+      }, fix);
     }
   }
 }
