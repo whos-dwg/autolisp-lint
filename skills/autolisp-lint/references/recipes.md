@@ -37,6 +37,7 @@ messages used by the locales you support.
                          (vl-catch-all-error-message result))))))
     (if (and message
              (not (member message '("Function cancelled" "quit / exit abort"
+                                    "console break" "函數被取消" "函數已取消"
                                     "函式已取消" "Funktion abgebrochen"))))
       (princ (strcat "\n" message)))
     (princ))
@@ -136,6 +137,7 @@ See [command-s](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-AutoLISP-Re
                          (vl-catch-all-error-message result))))))
     (if (and message
              (not (member message '("Function cancelled" "quit / exit abort"
+                                    "console break" "函數被取消" "函數已取消"
                                     "函式已取消" "Funktion abgebrochen"))))
       (princ (strcat "\n" message)))
     (princ))

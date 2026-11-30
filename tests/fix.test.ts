@@ -116,6 +116,13 @@ describe("safe auto-fix", () => {
     expect(diagnostic?.fix).toBeUndefined();
   });
 
+  test("AL202 leaves DIMDSEP strings and integers unchanged", () => {
+    const source = '(setvar "DIMDSEP" "4") (setvar "DIMDSEP" ",") (setvar "DIMDSEP" 4)';
+    const diagnostics = verifyFix(source, source, []);
+    expect(diagnostics.map(item => item.id)).toEqual(["AL202"]);
+    expect(diagnostics[0]?.fix).toBeUndefined();
+  });
+
   test("AL202 leaves expressions, other string sysvars, overflow, and read-only sysvars alone", () => {
     const source = [
       '(setvar "CECOLOR" (getvar "OSMODE")) (setvar "CECOLOR" n)',

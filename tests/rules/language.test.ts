@@ -66,6 +66,33 @@ describe("syntax, unsupported functions and system variables", () => {
     ]);
   });
 
+  test("AL201 suggests documented replacements for incorrect sysvar names", () => {
+    const diagnostics = findings("AL201", '(getvar "ISAVBAK") (getvar "MENU") (getvar "TOOLPALETTEPATH")');
+    expect(diagnostics.map(diagnostic => diagnostic.suggestion)).toEqual([
+      expect.stringContaining("ISAVEBAK"), expect.stringContaining("MENUNAME"),
+      expect.stringContaining("*_TOOLPALETTEPATH"),
+    ]);
+    expect(lint('(getvar "ISAVEBAK") (getvar "MENUNAME") (getvar "*_TOOLPALETTEPATH")').diagnostics).toEqual([]);
+  });
+
+  test("keeps DXF-only and unsupported names out of the AutoLISP sysvar catalog", () => {
+    const names = [
+      "DCTCUSTMODE", "HPSNAP", "HPSTYLE", "ISAVBAK", "TILEMODELIGHTING", "FUZZ",
+      "MENU", "TOOLPALETTEPATH", "PLIMMIN", "PLIMMAX", "PEXTMAX", "PEXTMIN",
+    ];
+    expect(names.filter(name => KNOWN_SYSVAR_NAMES.has(name))).toEqual([]);
+    expect(SYSVARS.get("ISAVEBAK")).toEqual({ type: "int", readOnly: false });
+    expect(SYSVARS.get("MENUNAME")).toEqual({ type: "string", readOnly: true });
+    expect(SYSVARS.get("*_TOOLPALETTEPATH")).toEqual({ type: "string", readOnly: false });
+  });
+
+  test("DIMDSEP accepts character strings and reports an AL202 error for an integer", () => {
+    expect(lint('(setvar "DIMDSEP" "4") (setvar "DIMDSEP" ",")').diagnostics).toEqual([]);
+    expect(lint('(setvar "DIMDSEP" 4)').diagnostics).toEqual([
+      expect.objectContaining({ id: "AL202", severity: "error" }),
+    ]);
+  });
+
   test("AL202 rejects bad literal values and recognizes string, integer, real and point values", () => {
     const invalid = [
       '(setvar "CECOLOR" 1)', '(setvar "CETRANSPARENCY" "ByLayer")', '(setvar "OSMODE" 1.0)',

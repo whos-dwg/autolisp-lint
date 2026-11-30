@@ -1,6 +1,6 @@
 import { form, literalName, nearestName, symbol, unquote } from "../ast-utils.js";
 import { phrase } from "../i18n/index.js";
-import { KNOWN_SYSVAR_NAMES, SYSVARS } from "../knowledge/sysvars.js";
+import { KNOWN_SYSVAR_NAMES, SYSVAR_NAME_CORRECTIONS, SYSVARS } from "../knowledge/sysvars.js";
 import type { SysvarType } from "../knowledge/sysvars.js";
 import type { Expression, Fix, ListNode } from "../types.js";
 import type { RuleContext } from "./context.js";
@@ -65,7 +65,9 @@ export function checkSysvars({ calls, lang, report, hasSyntaxError }: RuleContex
     const name = literalName(argument)?.toUpperCase();
     if (!argument || !name) continue;
     if (!KNOWN_SYSVAR_NAMES.has(name) && name) {
-      if (!suggestions.has(name)) suggestions.set(name, nearestName(name, KNOWN_SYSVAR_NAMES));
+      if (!suggestions.has(name)) {
+        suggestions.set(name, SYSVAR_NAME_CORRECTIONS.get(name) ?? nearestName(name, KNOWN_SYSVAR_NAMES));
+      }
       const expected = suggestions.get(name);
       if (expected) report("AL201", argument.span, { name, expected });
     }

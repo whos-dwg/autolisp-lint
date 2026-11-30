@@ -89,6 +89,7 @@ describe("ActiveX, scope, locale, and recovery", () => {
     const handler = "(defun *error* (msg) (if (not (member msg '(";
     expect(findings("AL502", handler + '"Function cancelled" "console break"))) (princ msg)))')).toHaveLength(1);
     expect(findings("AL502", handler + '"Function cancelled" "函式已取消"))) (princ msg)))')).toEqual([]);
+    expect(findings("AL502", handler + '"Function cancelled" "函數被取消"))) (princ msg)))')).toEqual([]);
     expect(findings("AL502", '(defun *error* (msg) (princ "Function cancelled"))')).toEqual([]);
   });
 
