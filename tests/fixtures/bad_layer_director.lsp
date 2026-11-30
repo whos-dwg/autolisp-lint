@@ -1,2 +1,2 @@
-(setvar "CETRANSPARENCY" -1)
+(setvar "CETRANSPARENCY" "ByLayer")
 (setvar "CECOLOR" 1)

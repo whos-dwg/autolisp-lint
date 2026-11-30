@@ -20,7 +20,7 @@ const en: Record<RuleId, Entry> = {
   AL502: ["English-only cancel handling", "*error* checks English cancellation text only.", "Handle localized cancellation messages too."],
   AL601: ["System variable recovery", "{issue}", "{fix}"],
   AL602: ["Missing Undo group", "{scope} changes the drawing without a matching Undo group.", "Wrap changes in StartUndoMark/EndUndoMark or _.UNDO _Begin/_End."],
-  AL701: ["Windows-only ActiveX", "{name} is not supported for target {target}.", "Use an AutoLISP alternative supported by the target."],
+  AL701: ["Unsupported target automation", "{name} is not supported for target {target}.", "Use an AutoLISP alternative supported by the target."],
   AL702: ["High-risk OS or COM call", "{name} performs a high-risk OS or COM operation.{note}", "Review the operation and restrict its inputs to the intended scope."],
 };
 
@@ -42,7 +42,7 @@ const zh: Record<RuleId, Entry> = {
   AL502: ["只處理英文取消訊息", "*error* 只檢查英文取消訊息。", "同時處理本地語系的取消訊息。"],
   AL601: ["系統變數還原", "{issue}", "{fix}"],
   AL602: ["缺少 Undo 群組", "{scope} 修改圖面，但缺少成對的 Undo 群組。", "使用 StartUndoMark/EndUndoMark 或 _.UNDO _Begin/_End 包住修改。"],
-  AL701: ["僅 Windows 支援的 ActiveX", "目標平台 {target} 不支援 {name}。", "改用目標平台支援的 AutoLISP 寫法。"],
+  AL701: ["目標平台不支援的自動化", "目標平台 {target} 不支援 {name}。", "改用目標平台支援的 AutoLISP 寫法。"],
   AL702: ["高風險 OS 或 COM 呼叫", "{name} 會執行高風險的 OS 或 COM 操作。{note}", "檢查操作並將輸入限制在預期範圍。"],
 };
 
@@ -78,6 +78,7 @@ const phrases = {
   summary: ["{error} error(s), {warning} warning(s), {info} info.", "{error} 個錯誤、{warning} 個警告、{info} 則提示。"],
   fixApplied: ["Applied {fixes} fix(es) in {files} file(s).", "已在 {files} 個檔案套用 {fixes} 項修正。"],
   fixDryRun: ["Would apply {fixes} fix(es) in {files} file(s).", "預計在 {files} 個檔案套用 {fixes} 項修正。"],
+  fixPreview: ["{id} proposed edit {before} -> {after}", "{id} 預覽修正 {before} -> {after}"],
   int: ["an integer", "整數"],
   real: ["a real value", "實數"],
   string: ["a string", "字串"],

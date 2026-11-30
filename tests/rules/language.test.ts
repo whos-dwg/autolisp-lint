@@ -68,16 +68,18 @@ describe("syntax, unsupported functions and system variables", () => {
 
   test("AL202 rejects bad literal values and recognizes string, integer, real and point values", () => {
     const invalid = [
-      '(setvar "CECOLOR" 1)', '(setvar "CETRANSPARENCY" -1)', '(setvar "OSMODE" 1.0)',
+      '(setvar "CECOLOR" 1)', '(setvar "CETRANSPARENCY" "ByLayer")', '(setvar "OSMODE" 1.0)',
+      '(setvar "CETRANSPARENCY" "-1")',
       '(setvar "CMDECHO" "1")', '(setvar "TEXTSIZE" "2.2")', '(setvar "GRIDUNIT" (list 1 2 3))',
       '(setvar "INSBASE" (quote (1 2)))', '(setvar "INSBASE" (list "x" 2 3))',
     ];
     expect(findings("AL202", invalid.join("\n"))).toHaveLength(invalid.length);
     expect(findings("AL202", [
-      '(setvar "cecolor" "1")', '(setvar "CETRANSPARENCY" "-1")', '(setvar "OSMODE" 1)',
+      '(setvar "cecolor" "1")', '(setvar "CETRANSPARENCY" -1)', '(setvar "OSMODE" 1)',
       '(setvar "TEXTSIZE" 2.2)', '(setvar "TEXTSIZE" 2)', "(setvar \"GRIDUNIT\" '(1 2))",
       '(setvar "INSBASE" (list x y z))', '(setvar "CECOLOR" chosen)', '(setvar sysvar 123)',
     ].join("\n"))).toEqual([]);
+    expect(lint('(setvar "CETRANSPARENCY" -1)').diagnostics).toEqual([]);
   });
 
   test("AL203 catches writing read-only sysvars and permits reads", () => {

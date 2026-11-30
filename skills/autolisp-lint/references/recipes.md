@@ -1,7 +1,9 @@
 # AutoLISP recipes
 
 Each block can be loaded as its own `.lsp` file. Save it as UTF-8 without BOM.
-The first three examples use ActiveX for full AutoCAD on Windows.
+The first three examples use Windows ActiveX. For LT 2024+, confirm support
+for the specific methods in the intended release. For AutoCAD for Mac, use
+native AutoLISP and command calls as in the final recipe.
 
 ## Command with sysvar recovery and an Undo mark
 

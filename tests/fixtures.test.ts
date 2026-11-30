@@ -33,6 +33,8 @@ describe("golden fixtures", () => {
     expect(diagnostics.map(diagnostic => [diagnostic.id, diagnostic.span.start.line]))
       .toEqual([["AL202", 1], ["AL202", 2]]);
     expect(diagnostics[0]?.message).toContain("CETRANSPARENCY");
+    expect(diagnostics[0]?.fix).toBeUndefined();
     expect(diagnostics[1]?.message).toContain("CECOLOR");
+    expect(diagnostics[1]?.fix?.edits).toMatchObject([{ replacement: '"1"' }]);
   });
 });

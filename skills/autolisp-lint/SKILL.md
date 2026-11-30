@@ -21,9 +21,12 @@ The instructions and relative references also work in other Agent Skills hosts.
   comments at the first `|;` and use UTF-8 without BOM.
 - Use `(last lst)` to get the final element directly. Use `car` on that result
   only when the element itself is a list and its first item is the intended value.
-- Call `(vl-load-com)` before using `vlax-*`, `vla-*`, or `vlr-*`. Check the target
-  product before using ActiveX. When targeting LT or Mac, use supported alternatives.
-- Pass strings such as `"ByLayer"` to `CECOLOR` and `CETRANSPARENCY`. Read
+- On Windows, call `(vl-load-com)` before using supported `vlax-*`, `vla-*`, or
+  `vlr-*` APIs. Use `--target lt` for Windows LT 2024+ to check for unsupported
+  external COM and VBA calls. Use `--target mac` to flag Windows ActiveX and VBA.
+- Pass strings such as `"ByLayer"` or `"1"`–`"255"` to `CECOLOR`. For AutoCAD
+  2026, pass integers to `CETRANSPARENCY`: `-1` (ByLayer), `-2` (ByBlock),
+  or `0`–`90`. Check the target release when supporting older versions. Read
   `ACADVER`, `DWGNAME`, and `CMDACTIVE` with `getvar`.
 - For 64-bit ObjectID text or fields, call `vla-GetObjectIdString` on the owning
   document's Utility object. Keep native `vla-get-ObjectID` values for ActiveX
@@ -55,8 +58,9 @@ The instructions and relative references also work in other Agent Skills hosts.
    --format json` for the checkout's version.
 
 2. **Preview optional fixes.** When `autolisp-lint check --help` lists the fix
-   flags, run `autolisp-lint check <target> --fix-dry-run --format json`. Review
-   the proposed changes, then use `--fix` in place of `--fix-dry-run` to write
+   flags, run `autolisp-lint check <target> --fix-dry-run --format json`. Inspect
+   each file's `edits` for locations and before/after text, and the top-level
+   `fixes` for totals. Then use `--fix` in place of `--fix-dry-run` to write
    them if editing is in scope. Review the resulting diff. The six rules with
    eligible edits are `AL001` (leading-dot decimals), `AL002` (BOM), `AL102`
    (`car` applied to `last`), `AL103` (`vl-load-com`), `AL202` (unambiguous
@@ -92,7 +96,7 @@ The instructions and relative references also work in other Agent Skills hosts.
 | `--fix-dry-run` | Preview eligible edits without writing, on builds that support fixes. |
 | `--fix` | Write eligible edits, on builds that support fixes. |
 | `--strict` | Fail on warnings as well as errors. |
-| `--target autocad\|lt\|mac\|bricscad\|zwcad` | Set the intended CAD product. |
+| `--target autocad\|lt\|mac\|bricscad\|zwcad` | Set the intended CAD product. `lt` means Windows LT 2024+, and `mac` means AutoCAD for Mac. |
 | `--security` | Enable review of high-risk OS and COM calls. |
 | `--lang en\|zh-TW` | Choose the diagnostic language. |
 | `--config <path>` | Use an explicit configuration file. |

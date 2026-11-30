@@ -12,8 +12,7 @@ const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu;
 
 function coerceLiteral(name: string, expected: SysvarType, value: Expression): Fix | undefined {
   let replacement: string;
-  if ((name === "CECOLOR" || name === "CETRANSPARENCY")
-    && value.kind === "number" && value.numberType === "int") {
+  if (name === "CECOLOR" && value.kind === "number" && value.numberType === "int") {
     replacement = '"' + value.raw + '"';
   } else if (value.kind === "string" && value.raw === '"' + value.value + '"'
     && ((expected === "int" && integer.test(value.value))
@@ -21,6 +20,8 @@ function coerceLiteral(name: string, expected: SysvarType, value: Expression): F
     && Number.isFinite(Number(value.value))) {
     const number = Number(value.value);
     if (expected === "int" && (number < -2147483648 || number > 2147483647)) return undefined;
+    // AutoCAD 2026 accepts ByBlock (-2), ByLayer (-1), and percentages from 0 to 90.
+    if (name === "CETRANSPARENCY" && (number < -2 || number > 90)) return undefined;
     replacement = value.value.replace(/^([+-]?)\./u, (_, sign: string) => sign + "0.");
   } else return undefined;
   return { edits: [{ start: value.span.start.offset, end: value.span.end.offset, replacement }] };

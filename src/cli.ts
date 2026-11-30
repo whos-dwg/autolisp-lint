@@ -5,8 +5,7 @@ import { formatJson, formatSarif, formatText, listRules, summarize } from "./ind
 import { phrase } from "./i18n/index.js";
 import { loadConfig, mergeConfig, parseConfig } from "./node/config.js";
 import { scanPaths } from "./node/scanner.js";
-import type { FixMode } from "./node/scanner.js";
-import type { Language, LintOptions } from "./types.js";
+import type { FixMode, Language, LintOptions } from "./types.js";
 
 type Format = "text" | "json" | "sarif";
 type Command = "check" | "rules";
@@ -198,20 +197,16 @@ async function main(): Promise<number> {
       return 0;
     }
     const ignoreDirectory = args.options.ignorePatterns === undefined ? config.directory : cwd;
-    const { results, changedFiles, appliedFixes } = await scanPaths(
+    const { results, fixes } = await scanPaths(
       args.paths, cwd, options, ignoreDirectory, args.fixMode,
     );
-    const output = args.format === "json" ? formatJson(results)
+    const output = args.format === "json" ? formatJson(results, fixes)
       : args.format === "sarif" ? formatSarif(results, lang)
         : formatText(results, {
           lang, color: args.color && Boolean(process.stdout.isTTY) && process.env.NO_COLOR === undefined,
+          ...(fixes ? { fixes } : {}),
         });
     process.stdout.write(output);
-    if (args.format === "text" && args.fixMode) {
-      process.stdout.write(phrase(lang, args.fixMode === "write" ? "fixApplied" : "fixDryRun", {
-        files: String(changedFiles), fixes: String(appliedFixes),
-      }) + "\n");
-    }
     const counts = summarize(results);
     return counts.error || (options.strict && counts.warning) ? 1 : 0;
   } catch (error) {

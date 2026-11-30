@@ -123,6 +123,28 @@ describe("CLI", () => {
     expect(run(["check", "tests/fixtures/clean_modern.lsp", "--strict"], repo).code).toBe(0);
   });
 
+  test("distinguishes Windows LT 2024+ from Mac under strict checks", () => {
+    const core = join(project, "core-activex.lsp");
+    const external = join(project, "external-com.lsp");
+    writeFileSync(core, "(vl-load-com) (vlax-get-acad-object)\n");
+    writeFileSync(external, '(vl-load-com) (vlax-create-object "Excel.Application")\n');
+    const common = ["--strict", "--format", "json", "--target"];
+    const lt = run(["check", core, ...common, "lt"]);
+    expect(lt).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(lt.stdout)).toEqual({
+      files: [{ file: "core-activex.lsp", diagnostics: [] }],
+      summary: { error: 0, warning: 0, info: 0 },
+    });
+    const mac = run(["check", core, ...common, "mac"]);
+    expect(mac.code).toBe(1);
+    expect(JSON.parse(mac.stdout).files[0].diagnostics.map(({ id }: { id: string }) => id))
+      .toEqual(["AL701", "AL701"]);
+    const com = run(["check", external, ...common, "lt"]);
+    expect(com.code).toBe(1);
+    expect(JSON.parse(com.stdout).files[0].diagnostics.map(({ id }: { id: string }) => id))
+      .toEqual(["AL701"]);
+  });
+
   test("documents the fix flags in English and Traditional Chinese", () => {
     for (const lang of ["en", "zh-TW"]) {
       const help = run(["check", "--help", "--lang", lang]);
@@ -159,7 +181,19 @@ describe("CLI", () => {
     expect(run(["check", directory]).code).toBe(1);
     const preview = run(["check", directory, "--fix-dry-run"]);
     expect(preview).toMatchObject({ code: 0, stderr: "" });
-    expect(preview.stdout).toContain("沒有診斷。\n預計在 2 個檔案套用 2 項修正。");
+    expect(preview.stdout.trimEnd().split("\n")).toEqual([
+      "沒有診斷。",
+      'fix-input/bom.lsp:1:1 AL002 預覽修正 "<UTF-8 BOM>" -> ""',
+      'fix-input/syntax.lsp:1:7 AL001 預覽修正 ".5" -> "0.5"',
+      "預計在 2 個檔案套用 2 項修正。",
+    ]);
+    const en = run(["check", directory, "--fix-dry-run", "--lang", "en"]);
+    expect(en.stdout).toContain('fix-input/syntax.lsp:1:7 AL001 proposed edit ".5" -> "0.5"\n'
+      + "Would apply 2 fix(es) in 2 file(s).\n");
+    const structured = run(["check", directory, "--fix-dry-run", "--format", "json"]);
+    expect(JSON.parse(structured.stdout).files).toContainEqual({
+      file: "fix-input/clean.mnl", diagnostics: [], changed: false, appliedFixes: 0, edits: [],
+    });
     expect(readFileSync(bomFile)).toEqual(before);
     expect(readFileSync(syntaxFile, "utf8")).toBe("(list .5)\r\n");
 
@@ -179,14 +213,24 @@ describe("CLI", () => {
     const json = run([...args, "json", "--fix-dry-run"]);
     expect(json).toMatchObject({ code: 1, stderr: "" });
     expect(JSON.parse(json.stdout)).toMatchObject({
-      files: [{ file: "fix-report.lsp", diagnostics: [{ id: "AL101" }] }],
+      files: [{
+        file: "fix-report.lsp", diagnostics: [{ id: "AL101" }], changed: true, appliedFixes: 1,
+        edits: [{ id: "AL001", line: 1, column: 7, before: ".5", after: "0.5" }],
+      }],
       summary: { error: 0, warning: 1, info: 0 },
+      fixes: { mode: "dry-run", filesChanged: 1, appliedFixes: 1 },
     });
     expect(readFileSync(file, "utf8")).toBe("(list .5)\n(tan 1)\n");
-    const sarif = run([...args, "sarif", "--fix"]);
+    const sarif = run([...args, "sarif", "--fix-dry-run"]);
     expect(sarif).toMatchObject({ code: 1, stderr: "" });
     const report = JSON.parse(sarif.stdout) as { runs: { results: { ruleId: string }[] }[] };
     expect(report.runs[0]?.results.map(item => item.ruleId)).toEqual(["AL101"]);
+    const applied = run([...args, "json", "--fix"]);
+    expect(applied).toMatchObject({ code: 1, stderr: "" });
+    const preview = JSON.parse(json.stdout);
+    expect(JSON.parse(applied.stdout)).toEqual({
+      ...preview, fixes: { mode: "write", filesChanged: 1, appliedFixes: 1 },
+    });
     expect(readFileSync(file, "utf8")).toBe("(list 0.5)\n(tan 1)\n");
   });
 

@@ -2,12 +2,10 @@ import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { lint } from "../engine.js";
 import { fixSource } from "../fix.js";
-import type { LintOptions, LintResult } from "../types.js";
+import type { FileFixes, FixMode, FixReport, LintOptions, LintResult } from "../types.js";
 
 const sourceExtensions = new Set([".lsp", ".mnl"]);
 const skippedDirectories = new Set([".git", "node_modules"]);
-
-export type FixMode = "write" | "dry-run";
 
 function portable(path: string): string {
   return path.replace(/\\/gu, "/");
@@ -49,7 +47,7 @@ function isSource(path: string): boolean {
 
 export async function scanPaths(
   paths: readonly string[], cwd: string, options: LintOptions, ignoreDirectory = cwd, fixMode?: FixMode,
-): Promise<{ results: LintResult[]; changedFiles: number; appliedFixes: number }> {
+): Promise<{ results: LintResult[]; fixes?: FixReport }> {
   const ignore = ignoreMatcher(ignoreDirectory, options.ignorePatterns ?? []);
   const files = new Set<string>();
   const visited = new Set<string>();
@@ -73,6 +71,7 @@ export async function scanPaths(
     }
   }
   const results: LintResult[] = [];
+  const fileFixes: FileFixes[] = [];
   let changedFiles = 0;
   let appliedFixes = 0;
   for (const file of [...files].sort()) {
@@ -92,7 +91,11 @@ export async function scanPaths(
       changedFiles++;
       appliedFixes += fixed.appliedFixes;
     }
+    const { changed, edits } = fixed;
+    fileFixes.push({ file: fixed.file, changed, appliedFixes: fixed.appliedFixes, edits });
     results.push(fixed.result);
   }
-  return { results, changedFiles, appliedFixes };
+  return fixMode
+    ? { results, fixes: { mode: fixMode, filesChanged: changedFiles, appliedFixes, files: fileFixes } }
+    : { results };
 }

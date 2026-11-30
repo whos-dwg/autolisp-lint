@@ -8,10 +8,10 @@ function verifyFix(source: string, output: string, rules: RuleId[], appliedFixes
   const fixed = fixSource(source, options, file);
   expect(fixed).toEqual({
     file, output, changed: source !== output, appliedFixes,
-    appliedRules: rules, result: lint(output, options, file),
+    appliedRules: rules, edits: expect.any(Array), result: lint(output, options, file),
   });
   expect(fixSource(output, options, file)).toEqual({
-    file, output, changed: false, appliedFixes: 0, appliedRules: [], result: fixed.result,
+    file, output, changed: false, appliedFixes: 0, appliedRules: [], edits: [], result: fixed.result,
   });
   return fixed.result.diagnostics;
 }
@@ -40,6 +40,11 @@ describe("safe auto-fix", () => {
     expect([...Buffer.from(source).subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     expect([...Buffer.from(fixSource(source).output).subarray(0, 3)]).toEqual([0x28, 0x6c, 0x69]);
     verifyFix(source, output, ["AL002", "AL001"]);
+    expect(fixSource(source + "(list .5)").edits).toEqual([
+      { id: "AL002", line: 1, column: 1, before: "<UTF-8 BOM>", after: "" },
+      { id: "AL001", line: 2, column: 7, before: ".5", after: "0.5" },
+      { id: "AL001", line: 1, column: 14, before: ".5", after: "0.5" },
+    ]);
   });
 
   test("AL102 preserves the exact inner form and leaves other accessors and comment-bearing wrappers alone", () => {
@@ -57,12 +62,19 @@ describe("safe auto-fix", () => {
     const source = "(car (last ".repeat(depth) + ".5" + "))".repeat(depth);
     const output = "(last ".repeat(depth) + "0.5" + ")".repeat(depth);
     verifyFix(source, output, ["AL001", "AL102"], depth + 1);
+    expect(fixSource("(car (last (car (last x))))").edits).toEqual([
+      { id: "AL102", line: 1, column: 12, before: "(car (last x))", after: "(last x)" },
+      { id: "AL102", line: 1, column: 1, before: "(car (last (last x)))", after: "(last (last x))" },
+    ]);
   });
 
   test("AL103 inserts once after CRLF header comments and blank lines", () => {
     const header = "\r\n; 中文 header\r\n;| block\r\ncomment |;\r\n\r\n";
     const code = "  (vlax-get-acad-object)\r\n(vla-get-color object)\r\n";
     verifyFix(header + code, header + "(vl-load-com)\r\n" + code, ["AL103"]);
+    expect(fixSource(header + code).edits).toEqual([
+      { id: "AL103", line: 6, column: 1, before: "", after: "(vl-load-com)\r\n" },
+    ]);
   });
 
   test("AL103 handles the first source position and an inline block header", () => {
@@ -83,18 +95,25 @@ describe("safe auto-fix", () => {
     verifyFix("\uFEFF\uFEFF(vlax-get-acad-object)", "(vl-load-com)\n(vlax-get-acad-object)", ["AL002", "AL103"], 3);
   });
 
-  test("AL103 leaves an existing initializer and targets without ActiveX support alone", () => {
+  test("AL103 preserves an existing initializer and requires manual edits on LT and Mac targets", () => {
     const code = "(vlax-get-acad-object)\n";
     verifyFix("(VL-LOAD-COM)\n" + code, "(VL-LOAD-COM)\n" + code, []);
     for (const target of ["lt", "mac"] as const) verifyFix(code, code, [], 0, { target });
   });
 
   test("AL202 coerces the specified sysvar literals", () => {
-    const source = '(setvar "CECOLOR" 1) (setvar "CETRANSPARENCY" -1)\n'
+    const source = '(setvar "CECOLOR" 1) (setvar "CETRANSPARENCY" "-1")\n'
       + '(setvar "osmode" "+0") (setvar "TEXTSIZE" "2.5") (setvar "TEXTSIZE" "-.5e1")';
-    const output = '(setvar "CECOLOR" "1") (setvar "CETRANSPARENCY" "-1")\n'
+    const output = '(setvar "CECOLOR" "1") (setvar "CETRANSPARENCY" -1)\n'
       + '(setvar "osmode" +0) (setvar "TEXTSIZE" 2.5) (setvar "TEXTSIZE" -0.5e1)';
-    verifyFix(source, output, ["AL202"], 5);
+    expect(verifyFix(source, output, ["AL202"], 5)).toEqual([]);
+  });
+
+  test.each(["ByLayer", "-3", "91"])("AL202 leaves invalid transparency strings (%s) for review", value => {
+    const source = `(setvar "CETRANSPARENCY" "${value}")`;
+    const [diagnostic] = verifyFix(source, source, []);
+    expect(diagnostic?.id).toBe("AL202");
+    expect(diagnostic?.fix).toBeUndefined();
   });
 
   test("AL202 leaves expressions, other string sysvars, overflow, and read-only sysvars alone", () => {
@@ -109,8 +128,9 @@ describe("safe auto-fix", () => {
   });
 
   test("AL501 normalizes command and option literals and preserves operand text", () => {
+    const layerCommand = '(command "-LAYER" "Make" "Color" "Color" "2" "Layer" "")';
     const source = [
-      '(command "-LAYER" "Make" "Color" "Color" "2" "Layer" "")',
+      layerCommand,
       '(command "_-HATCHEDIT" ss "B" "P" "N")',
       '(command ".-LAYER" "Make" "New" "")',
       '(command "-insert" "Tag" p "1" "1" "0")',
@@ -128,6 +148,13 @@ describe("safe auto-fix", () => {
       '(command "_.-LAYER" "_New" "Make" "")',
     ].join("\n");
     verifyFix(source, output, ["AL501"], 13);
+    const fixed = fixSource(layerCommand);
+    expect(fixed.appliedFixes).toBe(3);
+    expect(fixed.edits).toEqual([
+      { id: "AL501", line: 1, column: 35, before: "", after: "_" },
+      { id: "AL501", line: 1, column: 20, before: "", after: "_" },
+      { id: "AL501", line: 1, column: 11, before: "", after: "_." },
+    ]);
   });
 
   test("AL501 leaves non-command strings and parser-recovered command calls alone", () => {
@@ -184,7 +211,7 @@ describe("safe auto-fix", () => {
 
 const golden = [
   ["bad_chsc_bom", 1], ["bad_cll_cln", 1], ["bad_cv2d_sxx", 0], ["bad_h2a", 1],
-  ["bad_incblock", 1], ["bad_layer_director", 2], ["bad_mbp_mbi", 0],
+  ["bad_incblock", 1], ["bad_layer_director", 1], ["bad_mbp_mbi", 0],
   ["bad_smart_import", 4], ["bad_syntax_and_security", 1], ["clean_modern", 0],
 ] as const;
 
@@ -202,7 +229,7 @@ describe("fixes on golden fixtures", () => {
     expect(fixed).toMatchObject({ appliedFixes: count, changed: count > 0 });
     expect(syntaxCodes(fixed.output)).toEqual(syntaxCodes(source).filter(code => code !== "leading-dot-float"));
     expect(fixSource(fixed.output, options, file)).toEqual({
-      file, output: fixed.output, changed: false, appliedFixes: 0, appliedRules: [], result: fixed.result,
+      file, output: fixed.output, changed: false, appliedFixes: 0, appliedRules: [], edits: [], result: fixed.result,
     });
   });
 });

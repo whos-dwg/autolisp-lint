@@ -119,10 +119,24 @@ describe("ActiveX, scope, locale, and recovery", () => {
   });
 
   test("AL701 follows the LT and Mac target selection", () => {
-    const source = "(vl-load-com) (vla-get-color obj) (vlax-get-acad-object) (vlr-data reactor) (vl-sort x f)";
+    const source = "(vl-load-com) (vla-get-color obj) (vlax-get-acad-object)"
+      + " (vlax-curve-getEndPoint curve) (vlr-data reactor) (vl-sort x f)";
     expect(findings("AL701", source)).toEqual([]);
-    expect(findings("AL701", source, { target: "lt" })).toHaveLength(4);
-    expect(findings("AL701", source, { target: "mac" })).toHaveLength(4);
+    expect(findings("AL701", source, { target: "lt" })).toEqual([]);
+    expect(findings("AL701", source, { target: "mac" })).toHaveLength(5);
+  });
+
+  test.each(["lt", "mac"] as const)("AL701 reports external COM and VBA calls on %s", target => {
+    const names = [
+      "vlax-create-object", "VLAX-GET-OBJECT", "vlax-get-or-create-object",
+      "vlax-import-type-library", "vla-GetInterfaceObject", "vl-vbarun",
+      "vla-LoadDVB", "vla-RunMacro", "vla-UnloadDVB", "vl-vbaload",
+    ];
+    const source = names.slice(0, -1).map(name => `(${name} input)`).join(" ")
+      + " (vl-catch-all-apply 'vl-vbaload (list file))";
+    expect(findings("AL701", source)).toEqual([]);
+    expect(findings("AL701", source, { target }).map(diagnostic => diagnostic.message))
+      .toEqual(names.map(name => `${name} is not supported for target ${target}.`));
   });
 
   test("AL702 is opt-in and reports each specified high-risk function", () => {

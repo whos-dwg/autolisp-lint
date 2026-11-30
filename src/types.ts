@@ -131,11 +131,32 @@ export interface LintResult {
   diagnostics: Diagnostic[];
 }
 
+export interface AppliedEdit {
+  id: RuleId;
+  /** One-based UTF-16 coordinates in the source immediately before this edit, excluding a leading BOM. */
+  line: number;
+  column: number;
+  before: string;
+  after: string;
+}
+
 export interface FixResult {
   file: string;
   output: string;
   changed: boolean;
   appliedFixes: number;
   appliedRules: RuleId[];
+  /** Concrete edits in application order. A single fix can contain multiple edits. */
+  edits: AppliedEdit[];
   result: LintResult;
+}
+
+export type FixMode = "write" | "dry-run";
+export type FileFixes = Pick<FixResult, "file" | "changed" | "appliedFixes" | "edits">;
+
+export interface FixReport {
+  mode: FixMode;
+  filesChanged: number;
+  appliedFixes: number;
+  files: readonly FileFixes[];
 }

@@ -1,10 +1,11 @@
 import { summarize } from "../engine.js";
 import { phrase } from "../i18n/index.js";
-import type { Language, LintResult, Severity } from "../types.js";
+import type { FixReport, Language, LintResult, Severity } from "../types.js";
 
 export interface TextOptions {
   lang?: Language;
   color?: boolean;
+  fixes?: FixReport;
 }
 
 const ansi: Record<Severity, number> = { error: 31, warning: 33, info: 36 };
@@ -38,8 +39,27 @@ export function formatText(results: readonly LintResult[], options: TextOptions 
       lines.push("  " + suggestion, "");
     }
   }
-  if (!lines.length) return phrase(lang, "clean") + "\n";
-  const { error, warning, info } = summarize(results);
-  lines.push(phrase(lang, "summary", { error: String(error), warning: String(warning), info: String(info) }));
+  if (lines.length) {
+    const { error, warning, info } = summarize(results);
+    lines.push(phrase(lang, "summary", { error: String(error), warning: String(warning), info: String(info) }));
+  } else {
+    lines.push(phrase(lang, "clean"));
+  }
+  const { fixes } = options;
+  if (fixes?.mode === "dry-run") {
+    for (const { file, edits } of fixes.files) {
+      for (const { id, line, column, before, after } of edits) {
+        const preview = phrase(lang, "fixPreview", {
+          id, before: JSON.stringify(before), after: JSON.stringify(after),
+        });
+        lines.push(file + ":" + line + ":" + column + " " + preview);
+      }
+    }
+  }
+  if (fixes) {
+    lines.push(phrase(lang, fixes.mode === "write" ? "fixApplied" : "fixDryRun", {
+      files: String(fixes.filesChanged), fixes: String(fixes.appliedFixes),
+    }));
+  }
   return lines.join("\n") + "\n";
 }

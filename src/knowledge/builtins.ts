@@ -92,6 +92,13 @@ export const HIGH_RISK = new Set([
   "vl-registry-write", "vl-registry-delete", "vl-file-delete",
 ]);
 
+// Autodesk's Windows LT 2024+ restrictions on external automation and VBA.
+export const LT_UNSUPPORTED_AUTOMATION: ReadonlySet<string> = new Set([
+  "vlax-create-object", "vlax-get-object", "vlax-get-or-create-object",
+  "vlax-import-type-library", "vla-getinterfaceobject",
+  "vl-vbaload", "vl-vbarun", "vla-loaddvb", "vla-runmacro", "vla-unloaddvb",
+]);
+
 export function isActiveX(name: string): boolean {
   return /^(?:vla|vlax|vlr)-/u.test(name);
 }
