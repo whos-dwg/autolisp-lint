@@ -1,18 +1,27 @@
 # AutoLISP Lint
 
-AutoLISP Lint 靜態檢查 AutoCAD 的 .lsp 與 .mnl 原始碼，包含常見的 AI 幻覺函式、系統變數型別、跨語系指令與圖面還原問題。使用 Node.js 20 以上版本即可執行。
+AutoLISP Lint 在載入圖面前檢查 AutoCAD 的 `.lsp` 與 `.mnl` 原始碼，找出拼錯或不存在的函式、系統變數型別錯誤，以及跨語系指令與圖面還原問題。隨附的 Agent Skill 讓 Codex 在撰寫或修改 AutoLISP 時套用相同規則、預覽可安全套用的修正，並重新檢查修改範圍。
 
-AutoLISP Lint checks .lsp and .mnl source files for common AutoLISP mistakes. The CLI requires Node.js 20 or later. The analysis library also runs without Node.js APIs.
+Check AutoLISP and Visual LISP scripts before loading them into a drawing. The CLI reports likely mistakes in hand-written or AI-generated code, including unsupported functions, system variable type mismatches, and missing Undo groups. The bundled Agent Skill gives Codex and other compatible coding agents a repeatable review workflow with CAD-specific examples and CLI verification.
 
-## Quick start / 快速開始
+## Installation and quick start / 安裝與快速開始
+
+The CLI requires Node.js 20 or later. Once the package is published to npm, run it directly with `npx` or install it locally with `npm install --save-dev autolisp-lint`.
+
+~~~sh
+npx autolisp-lint check ./lsp
+npx autolisp-lint check ./lsp --target lt --lang zh-TW
+npx autolisp-lint check ./lsp --target mac --format json
+npx autolisp-lint check ./lsp --strict --format sarif
+npx autolisp-lint rules --lang zh-TW
+~~~
+
+From a source checkout, run the same checks using the built CLI.
 
 ~~~sh
 npm ci
 npm run build
 node dist/cli.js check ./lsp
-node dist/cli.js check ./lsp --format json --target mac --security
-node dist/cli.js check ./lsp --format sarif
-node dist/cli.js rules --lang zh-TW
 ~~~
 
 Pass one or more paths to check. Directory input is scanned recursively for .lsp and .mnl files, regardless of extension case. Use --help to see the CLI options.
@@ -28,8 +37,8 @@ Pass one or more paths to check. Directory input is scanned recursively for .lsp
 ## Safe auto-fix / 安全自動修正
 
 ~~~sh
-node dist/cli.js check ./lsp --fix-dry-run --format json
-node dist/cli.js check ./lsp --fix
+npx autolisp-lint check ./lsp --fix-dry-run --format json
+npx autolisp-lint check ./lsp --fix
 ~~~
 
 `--fix-dry-run` shows proposed edits and remaining diagnostics without writing. Text previews show the location, rule, and before and after text of each edit. `--fix` writes changed files as UTF-8. Both modes use the remaining diagnostics to determine the exit code and honor rule settings and inline ignores.
@@ -44,8 +53,46 @@ JSON reports in both fix modes include per-file `changed`, `appliedFixes`, and `
 | AL002 | Strip the UTF-8 BOM. / 移除 UTF-8 BOM。 |
 | AL102 | Replace `(car (last expr))` with the original `(last expr)` when the wrapper contains no comments. / 外層呼叫沒有註解時，保留原樣的 `(last expr)`。 |
 | AL103 | Add one `(vl-load-com)` after the file header. For LT and Mac targets, review AL103 diagnostics manually. / 在檔頭後加入一次 `(vl-load-com)`。LT 與 Mac 目標須手動處理 AL103 診斷。 |
-| AL202 | Quote integer literals for `CECOLOR`. Unquote matching numeric literals for writable integer and real sysvars, such as `"-1"` → `-1` for `CETRANSPARENCY`. / 為 `CECOLOR` 的整數常值加上引號，或去除可寫入整數及實數系統變數的數字字串引號。 |
+| AL202 | Quote integer literals for `CECOLOR` and unquote eligible numeric strings for writable integer and real sysvars, such as `"-1"` → `-1` for `CETRANSPARENCY`. Correct a numeric `DIMDSEP` argument by hand. / 為 `CECOLOR` 的整數常值加上引號，或去除可安全轉換的數字字串引號。`DIMDSEP` 的數值引數須手動修正。 |
 | AL501 | Normalize the command prefix to `_.` and add `_` to recognized option literals. / 補齊指令及已辨識選項的跨語系前綴。 |
+
+## Agent Skill / 安裝技能
+
+Copy the entire [`skills/autolisp-lint`](skills/autolisp-lint) directory from this checkout or from `node_modules/autolisp-lint/skills/autolisp-lint` after installing the npm package. Keep `SKILL.md`, `agents/`, and `references/` together.
+
+- **Codex** — Use `~/.agents/skills/autolisp-lint` for your account or `.agents/skills/autolisp-lint` in a project. If your Codex setup loads user skills from `~/.codex/skills`, copy the folder to `~/.codex/skills/autolisp-lint`. Invoke it with `$autolisp-lint`, for example “`$autolisp-lint` review `lsp/draw.lsp` for AutoCAD LT.” Restart Codex if the skill does not appear. [Codex skill locations](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills).
+- **Other Agent Skills hosts** — Copy the same directory into the host's skill location or import it with the host's installer. Invoke `autolisp-lint` using the host's skill selector and make the CLI available in the agent's environment. [Agent Skills specification](https://agentskills.io/specification).
+
+## GitHub code scanning / 程式碼掃描
+
+After the npm release, add the following as `.github/workflows/autolisp-sarif.yml`. Replace `./lsp` with the path to your AutoLISP files. The workflow uploads SARIF 2.1.0 on pushes, including when the checker finds diagnostics. The generation step fails on CLI or input errors. Private repositories require GitHub Code Security. [Uploading SARIF to GitHub](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file).
+
+~~~yaml
+name: AutoLISP code scanning
+on: push
+
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Generate SARIF
+        run: |
+          status=0
+          npx --yes autolisp-lint@0.1.0 check ./lsp --format sarif > autolisp-lint.sarif || status=$?
+          test "$status" -le 1 && test -s autolisp-lint.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: autolisp-lint.sarif
+~~~
 
 ## Configuration / 設定
 
@@ -82,17 +129,48 @@ Inline directives accept rule IDs separated by commas or spaces. Omit IDs to app
 
 ## Library API / 程式介面
 
-~~~js
-import { lint, fixSource, formatJson } from "autolisp-lint";
+Import the pure core into an ES module. It takes source text and returns diagnostics, proposed edits, or formatted report strings. File I/O belongs to the caller, and the core has zero runtime dependencies or Node.js imports.
 
-const result = lint('(setvar "CECOLOR" 1)', { lang: "en" }, "example.lsp");
+~~~js
+import { lint, fixSource, listRules, formatJson, formatSarif, formatText } from "autolisp-lint";
+
+const source = '(setvar "CECOLOR" 1)';
+const file = "example.lsp";
+const result = lint(source, { lang: "en" }, file);
 console.log(formatJson([result]));
-const { output, appliedFixes, edits } = fixSource('(setvar "CECOLOR" 1)');
+console.log(formatSarif([result]));
+console.log(formatText([result]));
+const rules = listRules("zh-TW");
+const { output, appliedFixes, edits } = fixSource(source, {}, file);
 ~~~
 
 Diagnostics include the rule ID, severity, file, span, and suggestion. Lines and columns are one-based. Offsets are zero-based UTF-16 code units measured after removal of an initial BOM. Span ends are exclusive.
 
 Block comments start with `;|` and end at the first `|;`.
+
+## 19 rules / 規則總覽
+
+| Rule | Checks |
+| --- | --- |
+| AL001 | Invalid AutoLISP syntax, including leading-dot decimals. |
+| AL002 | UTF-8 byte order marks. |
+| AL101 | Unsupported or misspelled functions. |
+| AL102 | Use of `car` or related accessors on a `last` result. |
+| AL103 | ActiveX calls without `vl-load-com`. |
+| AL201 | Likely misspelled system variable names. |
+| AL202 | Type mismatches in `setvar` calls. |
+| AL203 | Writes to read-only system variables. |
+| AL301 | Uses of `vla-get-ObjectID` that risk losing 64-bit precision. |
+| AL302 | Potentially `nil` results reaching calls that require a value. |
+| AL401 | Assignments to variables without a local binding. |
+| AL402 | `*error*` definitions that can overwrite the global handler. |
+| AL403 | Nested helpers defined without local bindings. |
+| AL501 | Built-in commands and recognized options missing international prefixes. |
+| AL502 | Error handlers that check only English cancellation messages. |
+| AL601 | System variables that may escape restoration. |
+| AL602 | Drawing changes without a matching Undo group. |
+| AL701 | Automation APIs unsupported on the selected CAD target. |
+| AL702 | High-risk OS or COM calls when `--security` is enabled. |
 
 - AL201 checks literal system variable names against a whitelist and suggests likely typos within a Levenshtein distance of two. AL202 checks statically recognizable values against a typed subset.
 - AL301 recognizes native `Long_PTR` consumers of ObjectID values. AL302 follows possibly nil results to consumers that require a value and recognizes bounded `ssname` traversal of the same selection set.
@@ -102,7 +180,7 @@ Block comments start with `;|` and end at the first `|;`.
 
 AL202 expects an integer for `CETRANSPARENCY` in AutoCAD 2026. Use `-1` for ByLayer, `-2` for ByBlock, and `0`–`90` for a percentage. AutoCAD 2026 Core Console rejected `-3` in `setvar`. The fixer leaves values such as `"ByLayer"` for manual review. Older releases differed, including AutoCAD LT 2016, whose reference lists a string. [AutoCAD LT 2016 CETRANSPARENCY](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD-LT/files/GUID-058580C9-43DE-4770-93C4-3DE1AB2F5287.htm), [AutoCAD 2026 CETRANSPARENCY](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-058580C9-43DE-4770-93C4-3DE1AB2F5287.htm).
 
-`CECOLOR` takes strings such as `"ByLayer"` and ACI colors `"1"` through `"255"`. See the sysvar index and ActiveX utility method for other checks. [CECOLOR](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-703858E3-9038-406A-B499-90A0C05BECBF.htm), [System Variables](https://help.autodesk.com/view/ACD/2026/ENU/?page=sysvars), [GetObjectIdString](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-ActiveX-Reference/files/GUID-608ABDA5-D489-4DC8-B13E-643AA782B696.htm).
+`CECOLOR` takes strings such as `"ByLayer"` and ACI colors `"1"` through `"255"`. `DIMDSEP` takes a character string, for example `(setvar "DIMDSEP" ",")`. [CECOLOR](https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-703858E3-9038-406A-B499-90A0C05BECBF.htm), [System Variables](https://help.autodesk.com/view/ACD/2026/ENU/?page=sysvars), [GetObjectIdString](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-ActiveX-Reference/files/GUID-608ABDA5-D489-4DC8-B13E-643AA782B696.htm).
 
 ## Development / 開發驗證
 
@@ -110,4 +188,7 @@ AL202 expects an integer for `CETRANSPARENCY` in AutoCAD 2026. Use `-1` for ByLa
 npm run typecheck
 npm run build
 npm test
+npm pack --dry-run
 ~~~
+
+[MIT License](LICENSE)

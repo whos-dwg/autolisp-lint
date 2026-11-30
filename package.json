@@ -2,6 +2,8 @@
   "name": "autolisp-lint",
   "version": "0.1.0",
   "description": "Static analysis for AutoCAD AutoLISP source files",
+  "license": "MIT",
+  "keywords": ["autolisp", "autocad", "visual-lisp", "linter", "static-analysis", "sarif", "cad", "lsp", "codex-skill"],
   "type": "module",
   "engines": { "node": ">=20" },
   "bin": { "autolisp-lint": "dist/cli.js" },
@@ -11,11 +13,12 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": ["dist", "skills", "README.md", "LICENSE"],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "tsc -p tsconfig.build.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
   },
   "devDependencies": {
     "@types/node": "^20.19.0",
