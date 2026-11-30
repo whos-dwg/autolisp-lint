@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Static analysis for AutoCAD AutoLISP source files",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/whos-dwg/autolisp-lint.git"
+  },
+  "homepage": "https://github.com/whos-dwg/autolisp-lint#readme",
+  "bugs": {
+    "url": "https://github.com/whos-dwg/autolisp-lint/issues"
+  },
   "keywords": ["autolisp", "autocad", "visual-lisp", "linter", "static-analysis", "sarif", "cad", "lsp", "codex-skill"],
   "type": "module",
   "engines": { "node": ">=20" },
